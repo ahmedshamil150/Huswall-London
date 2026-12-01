@@ -65,7 +65,7 @@ function showLogin(message = '') {
   root.innerHTML = `
     <div class="login-screen">
       <div class="login-card">
-        <div class="login-mark">H</div>
+        <img class="login-mark" src="/assets/brand/crest.png" alt="" width="56" height="56">
         <h1>Hasswell London</h1>
         <p class="lede">Administrator sign-in. Customer accounts cannot open this dashboard.</p>
         ${message ? `<div class="notice notice--error" style="margin-top:1.2rem">${escapeHtml(message)}</div>` : ''}
@@ -144,7 +144,7 @@ function renderShell() {
 
   shell.innerHTML = `
     <aside class="admin-sidebar" id="admin-sidebar" aria-label="Admin navigation">
-      <a class="admin-brand" href="#/dashboard"><span>Hasswell</span><span>London</span></a>
+      <a class="admin-brand" href="#/dashboard"><img src="/assets/brand/lockup-horizontal-light.png" alt="Hasswell London" width="671" height="216"></a>
       <nav class="admin-nav">${navHtml()}</nav>
       <div class="admin-nav-label">Operations</div>
       <div class="admin-sidebar-foot">

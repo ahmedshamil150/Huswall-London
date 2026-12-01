@@ -306,23 +306,19 @@ h3 { font-size: var(--step-1); line-height: 1.25; }
   min-height: var(--header-h);
 }
 
-.wordmark {
-  font-family: var(--font-display);
-  font-size: 1.45rem;
-  letter-spacing: 0.06em;
-  line-height: 1;
-  white-space: nowrap;
+.brand-lockup {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  line-height: 0;
 }
-.wordmark span { display: block; }
-.wordmark .wordmark__sub {
-  font-family: var(--font-body);
-  font-size: 0.53rem;
-  letter-spacing: 0.32em;
-  text-transform: uppercase;
-  color: var(--muted);
-  margin-top: 0.32rem;
-  text-align: center;
+.brand-lockup img {
+  display: block;
+  width: auto;
+  height: 46px;
 }
+.brand-lockup--footer img { height: 54px; }
+.brand-lockup--drawer img { height: 38px; }
 
 .site-nav {
   display: flex;
@@ -1072,7 +1068,7 @@ fieldset { border: 0; padding: 0; margin: 0; }
   grid-template-columns: 1.6fr repeat(3, 1fr);
   gap: clamp(2rem, 4vw, 4rem);
 }
-.footer-brand .wordmark { color: #f7f4ec; }
+.footer-brand .brand-lockup { margin-bottom: 0.25rem; }
 .footer-brand p { font-size: 0.86rem; color: rgba(207, 216, 209, 0.7); margin-top: 1.25rem; max-width: 32ch; }
 .footer-brand .footer-contact { margin-top: 1.5rem; font-size: 0.86rem; }
 .footer-col h3 {
@@ -1162,7 +1158,7 @@ fieldset { border: 0; padding: 0; margin: 0; }
   :root { --header-h: 64px; }
   .site-nav { display: none; }
   .site-header__inner { grid-template-columns: 1fr auto; }
-  .wordmark { justify-self: start; font-size: 1.25rem; }
+  .brand-lockup img { height: 38px; }
   .nav-toggle { display: inline-flex; }
   .header-actions .icon-btn--account { display: none; }
 

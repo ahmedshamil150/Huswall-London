@@ -106,16 +106,11 @@ img {
 
 .boot-mark,
 .login-mark {
-  width: 52px;
-  height: 52px;
-  display: grid;
-  place-items: center;
+  width: 56px;
+  height: 56px;
+  display: block;
   margin: 0 auto;
-  border: 1px solid var(--line-strong);
-  font-family: var(--font-display);
-  font-size: 1.4rem;
-  color: var(--forest);
-  background: var(--surface);
+  object-fit: contain;
 }
 
 .admin-boot p {
@@ -189,24 +184,16 @@ img {
 
 .admin-brand {
   display: flex;
-  align-items: baseline;
-  gap: 0.45rem;
+  align-items: center;
   padding: 0 0.6rem 1.4rem;
   border-bottom: 1px solid rgba(255, 255, 255, 0.14);
   margin-bottom: 1.2rem;
 }
 
-.admin-brand span:first-child {
-  font-family: var(--font-display);
-  font-size: 1.35rem;
-  letter-spacing: 0.01em;
-}
-
-.admin-brand span:last-child {
-  font-size: 0.6rem;
-  letter-spacing: 0.28em;
-  text-transform: uppercase;
-  color: rgba(238, 243, 239, 0.6);
+.admin-brand img {
+  display: block;
+  width: auto;
+  height: 36px;
 }
 
 .admin-nav {

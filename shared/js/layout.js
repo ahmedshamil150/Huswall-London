@@ -36,9 +36,8 @@ function headerHtml(settings, signedIn) {
     ${settings['store.announcement'] ? `<div class="announcement">${escapeHtml(settings['store.announcement'])}</div>` : ''}
     <header class="site-header">
       <div class="container site-header__inner">
-        <a class="wordmark" href="/" aria-label="Hasswell London home">
-          <span>Hasswell</span>
-          <span class="wordmark__sub">London</span>
+        <a class="brand-lockup" href="/">
+          <img src="/assets/brand/lockup-horizontal.png" alt="Hasswell London" width="671" height="216" />
         </a>
         <nav class="site-nav" aria-label="Primary">${navLinks}</nav>
         <div class="header-actions">
@@ -71,7 +70,7 @@ function headerHtml(settings, signedIn) {
     <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
     <aside class="drawer" id="mobile-drawer" aria-label="Menu" aria-hidden="true">
       <div class="drawer__head">
-        <span class="wordmark"><span>Hasswell</span><span class="wordmark__sub">London</span></span>
+        <span class="brand-lockup brand-lockup--drawer"><img src="/assets/brand/lockup-horizontal.png" alt="Hasswell London" width="671" height="216" /></span>
         <button class="icon-btn" type="button" id="drawer-close" aria-label="Close menu">${icons.close}</button>
       </div>
       <nav class="drawer__nav" aria-label="Mobile">
@@ -95,7 +94,7 @@ function footerHtml(settings) {
       <div class="container">
         <div class="footer-grid">
           <div class="footer-brand">
-            <span class="wordmark"><span>Hasswell</span><span class="wordmark__sub">London</span></span>
+            <span class="brand-lockup brand-lockup--footer"><img src="/assets/brand/lockup-horizontal-light.png" alt="Hasswell London" width="671" height="216" /></span>
             <p>${escapeHtml(settings['store.tagline'] || 'Considered objects for the modern British home.')}</p>
             <div class="footer-contact">
               <a href="mailto:${escapeHtml(settings['store.email'])}">${escapeHtml(settings['store.email'])}</a>

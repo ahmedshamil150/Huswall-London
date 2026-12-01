@@ -51,6 +51,7 @@ function layout({ heading, intro, body, orderNumber, siteUrl }) {
     <tr><td align="center">
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fffdf9;border:1px solid #e7e0d5">
         <tr><td style="padding:28px 32px 8px 32px">
+          <img src="${escapeHtml(siteUrl.replace(/\/$/, ''))}/assets/brand/crest.png" width="40" height="40" alt="Hasswell London" style="display:block;margin:0 0 12px;border:0">
           <div style="font-size:11px;letter-spacing:.22em;text-transform:uppercase;color:#8b8377">Hasswell London</div>
           <h1 style="margin:14px 0 0;font-size:26px;line-height:1.25;font-weight:400">${escapeHtml(heading)}</h1>
           ${intro ? `<p style="margin:14px 0 0;font-size:15px;line-height:1.7;color:#5f5a53">${intro}</p>` : ''}

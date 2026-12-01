@@ -27,7 +27,7 @@ export function setMeta({
   title,
   description,
   path = window.location.pathname,
-  image = '/assets/og-default.svg',
+  image = '/assets/brand/og-image.png',
   type = 'website',
   noindex = false,
   jsonLd = null
@@ -122,7 +122,7 @@ export function organisationJsonLd(settings = {}) {
     '@type': 'Organization',
     name: settings['store.name'] || 'Hasswell London',
     url: config.siteUrl,
-    logo: `${config.siteUrl}/assets/og-default.svg`,
+    logo: `${config.siteUrl}/assets/brand/crest.png`,
     email: settings['store.email'] || undefined,
     address: settings['store.address'] || undefined
   };
