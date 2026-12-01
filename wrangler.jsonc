@@ -1,0 +1,12 @@
+{
+  // Cloudflare Workers static assets.
+  // The Vite build writes the site to ./dist; Wrangler serves that directory
+  // and honours the _redirects / _headers files copied from public/.
+  // Having this file stops Wrangler from trying to auto-configure Vite
+  // (which requires Vite >= 6 and is not needed for a static storefront).
+  "name": "huswall-london",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist"
+  }
+}
