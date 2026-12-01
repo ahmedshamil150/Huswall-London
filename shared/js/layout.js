@@ -68,7 +68,7 @@ function headerHtml(settings, signedIn) {
     </header>
 
     <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
-    <aside class="drawer" id="mobile-drawer" aria-label="Menu" aria-hidden="true">
+    <aside class="drawer" id="mobile-drawer" aria-label="Menu" aria-hidden="true" inert>
       <div class="drawer__head">
         <span class="brand-lockup brand-lockup--drawer"><img src="/assets/brand/lockup-horizontal.png" alt="Hasswell London" width="671" height="216" /></span>
         <button class="icon-btn" type="button" id="drawer-close" aria-label="Close menu">${icons.close}</button>
@@ -162,6 +162,7 @@ function wireLayout(signedIn) {
   function openDrawer() {
     previousFocus = document.activeElement;
     drawer.classList.add('is-open');
+    drawer.inert = false;
     backdrop.hidden = false;
     requestAnimationFrame(() => backdrop.classList.add('is-open'));
     drawer.setAttribute('aria-hidden', 'false');
@@ -172,6 +173,7 @@ function wireLayout(signedIn) {
 
   function closeDrawer() {
     drawer.classList.remove('is-open');
+    drawer.inert = true;
     backdrop.classList.remove('is-open');
     drawer.setAttribute('aria-hidden', 'true');
     navToggle?.setAttribute('aria-expanded', 'false');
@@ -253,7 +255,9 @@ export async function initLayout({ renderHeader = true, renderFooter = true } = 
   wireLayout(signedIn);
   initAnalytics();
 
-  if (!isSupabaseConfigured) {
+  // Developer-facing hint only while running locally. The storefront itself
+  // handles an unconfigured catalogue with considered waiting states.
+  if (!isSupabaseConfigured && import.meta.env.DEV) {
     const banner = document.createElement('div');
     banner.className = 'notice notice--warn';
     banner.style.margin = '1rem auto';

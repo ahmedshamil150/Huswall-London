@@ -15,7 +15,7 @@ async function init() {
   setMeta({ title: 'Create an Account | Hasswell London', noindex: true, path: '/register' });
 
   if (!supabase) {
-    showError('Authentication is not configured. Add the Supabase environment variables first.');
+    showError('Accounts open shortly. Please check back soon.');
     return;
   }
 

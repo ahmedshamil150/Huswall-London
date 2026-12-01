@@ -1035,6 +1035,8 @@ fieldset { border: 0; padding: 0; margin: 0; }
 }
 .newsletter h2 { color: #f7f4ec; }
 .newsletter p { color: rgba(243, 240, 232, 0.72); margin-top: 0.75rem; font-size: 0.94rem; }
+.newsletter .eyebrow { color: #b9c9c0; }
+.newsletter .eyebrow::before { background: rgba(255, 255, 255, 0.3); }
 .newsletter form { display: flex; gap: 0; border-bottom: 1px solid rgba(255, 255, 255, 0.35); }
 .newsletter input {
   flex: 1;
@@ -1055,7 +1057,7 @@ fieldset { border: 0; padding: 0; margin: 0; }
   padding: 0 0.5rem 0 1.25rem;
   white-space: nowrap;
 }
-.newsletter .form-note { font-size: 0.7rem; color: rgba(243, 240, 232, 0.5); margin-top: 0.9rem; }
+.newsletter .form-note { font-size: 0.7rem; color: rgba(243, 240, 232, 0.74); margin-top: 0.9rem; }
 
 /* ---------------------------------------------------------------------------
    Footer
@@ -1069,7 +1071,7 @@ fieldset { border: 0; padding: 0; margin: 0; }
   gap: clamp(2rem, 4vw, 4rem);
 }
 .footer-brand .brand-lockup { margin-bottom: 0.25rem; }
-.footer-brand p { font-size: 0.86rem; color: rgba(207, 216, 209, 0.7); margin-top: 1.25rem; max-width: 32ch; }
+.footer-brand p { font-size: 0.86rem; color: rgba(207, 216, 209, 0.82); margin-top: 1.25rem; max-width: 32ch; }
 .footer-brand .footer-contact { margin-top: 1.5rem; font-size: 0.86rem; }
 .footer-col h3 {
   font-family: var(--font-body);
@@ -1092,7 +1094,7 @@ fieldset { border: 0; padding: 0; margin: 0; }
   gap: 1.5rem;
   flex-wrap: wrap;
   font-size: 0.74rem;
-  color: rgba(207, 216, 209, 0.55);
+  color: rgba(207, 216, 209, 0.78);
 }
 .footer-payments { display: flex; gap: 0.5rem; align-items: center; }
 .footer-payments span {
@@ -1144,6 +1146,107 @@ fieldset { border: 0; padding: 0; margin: 0; }
 /* Reveal animation */
 .reveal { opacity: 0; transform: translateY(18px); transition: opacity 0.8s var(--ease), transform 0.8s var(--ease); }
 .reveal.is-visible { opacity: 1; transform: none; }
+
+/* ---------------------------------------------------------------------------
+   Design polish — restrained editorial detail
+   --------------------------------------------------------------------------- */
+
+/* Hero: layered light, a softer frame and a slower image drift. */
+.hero::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(90% 80% at 12% 10%, rgba(255, 255, 255, 0.62), transparent 58%),
+    radial-gradient(70% 80% at 94% 98%, rgba(12, 59, 43, 0.08), transparent 62%);
+  pointer-events: none;
+}
+.hero__inner { position: relative; z-index: 1; }
+.hero__copy h1 { font-size: clamp(2.5rem, 1.7rem + 3.2vw, 4.5rem); }
+.hero__media { overflow: hidden; }
+.hero__media::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  box-shadow: inset 0 0 150px rgba(12, 20, 16, 0.16);
+  pointer-events: none;
+}
+.hero__media img { transition: transform 1.4s var(--ease); }
+.hero:hover .hero__media img { transform: scale(1.025); }
+.hero__caption {
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  backdrop-filter: blur(6px);
+  letter-spacing: 0.16em;
+}
+
+/* Category tiles: numbered, with a quiet arrow affordance. */
+.tile::after {
+  background: linear-gradient(180deg, rgba(10, 22, 16, 0.05) 0%, rgba(10, 22, 16, 0) 35%, rgba(10, 22, 16, 0.62) 100%);
+}
+.tile__body { width: 100%; }
+.tile__index {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 0.8rem;
+  letter-spacing: 0.14em;
+  color: rgba(255, 255, 255, 0.7);
+  margin-bottom: 0.85rem;
+}
+.tile__cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin-top: 1.1rem;
+}
+.tile__cta .link-underline { margin-top: 0; }
+.tile__arrow {
+  width: 20px;
+  height: 20px;
+  stroke: #fff;
+  transition: transform 0.35s var(--ease);
+}
+.tile:hover .tile__arrow { transform: translateX(5px); }
+
+/* Product cards: hairline edge and a gentle title response. */
+.product-card__media { box-shadow: inset 0 0 0 1px rgba(20, 26, 23, 0.045); }
+.product-card__title { transition: color 0.2s var(--ease); }
+.product-card__title:hover { color: var(--forest); }
+
+/* Editorial empty / waiting states. */
+.empty-state--editorial {
+  max-width: 620px;
+  margin-inline: auto;
+  padding: clamp(2.5rem, 5vw, 4rem) 1.5rem;
+  border-top: 1px solid var(--line);
+  text-align: center;
+}
+.empty-state--editorial .eyebrow { justify-content: center; }
+.empty-state--editorial h2 { margin-top: 1.1rem; max-width: 24ch; margin-inline: auto; }
+.empty-state--editorial p { margin-top: 0.9rem; margin-bottom: 0; max-width: 46ch; }
+.empty-state__actions {
+  margin-top: 1.9rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  justify-content: center;
+}
+.empty-state__actions .btn { margin: 0; }
+
+/* Shop page when the catalogue is not yet connected. */
+.shop-layout--solo {
+  grid-template-columns: minmax(0, 1fr);
+  padding-block: var(--space-7) clamp(2rem, 4vw, 3rem);
+}
+
+/* Framed editorial media, so pale illustrations read as considered prints. */
+.split__media { position: relative; box-shadow: var(--shadow-sm); }
+.split__media::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  box-shadow: inset 0 0 0 1px rgba(20, 26, 23, 0.06);
+  pointer-events: none;
+}
 
 /* ---------------------------------------------------------------------------
    Responsive

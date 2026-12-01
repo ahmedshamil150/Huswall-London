@@ -29,7 +29,7 @@ async function init() {
   setMeta({ title: 'Sign In | Hasswell London', noindex: true, path: '/login' });
 
   if (!supabase) {
-    showError('Authentication is not configured. Add the Supabase environment variables first.');
+    showError('Accounts open shortly. Please check back soon.');
     return;
   }
 

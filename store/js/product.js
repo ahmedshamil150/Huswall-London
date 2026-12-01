@@ -4,6 +4,7 @@ import { renderProductGrid } from '/shared/js/components/product-card.js';
 import { cart } from '/shared/js/cart.js';
 import { formatMoney, percentOff } from '/shared/js/money.js';
 import { setMeta, productJsonLd, breadcrumbJsonLd, trackEvent } from '/shared/js/seo.js';
+import { isSupabaseConfigured } from '/shared/js/config.js';
 import { qs, escapeHtml, toast, icons } from '/shared/js/dom.js';
 
 const STOCK_COPY = {
@@ -261,7 +262,12 @@ async function init() {
   try {
     product = await getProductBySlug(slug);
   } catch (error) {
-    renderNotFound(error.message);
+    console.error('[product]', error);
+    renderNotFound(
+      isSupabaseConfigured
+        ? 'This piece could not be loaded just now. Please try again in a moment.'
+        : 'The shop opens shortly. The full catalogue will appear here once it is connected.'
+    );
     return;
   }
 
@@ -337,11 +343,13 @@ async function init() {
 
 function renderNotFound(message) {
   qs('#pdp').innerHTML = `
-    <div class="empty-state" style="grid-column:1/-1;padding-block:5rem">
-      <span class="eyebrow">Not found</span>
-      <h2 style="margin-top:1rem">We could not find that piece.</h2>
+    <div class="empty-state empty-state--editorial" style="grid-column:1/-1">
+      <span class="eyebrow eyebrow--plain">Not found</span>
+      <h2>We could not find that piece.</h2>
       <p>${escapeHtml(message)}</p>
-      <a class="btn btn--outline" href="/shop">Return to the collection</a>
+      <div class="empty-state__actions">
+        <a class="btn btn--outline" href="/shop">Return to the collection</a>
+      </div>
     </div>`;
 }
 

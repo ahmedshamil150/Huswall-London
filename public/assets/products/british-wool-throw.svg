@@ -19,10 +19,10 @@
   
     <g>
       <ellipse cx="400" cy="764" rx="190" ry="16" fill="#8E7E66" opacity=".1"/>
-      <rect x="222" y="600" width="356" height="92" rx="12" fill="#EAE1D1"/>
-      <rect x="236" y="546" width="328" height="86" rx="12" fill="#D9CDB8"/>
-      <rect x="252" y="494" width="296" height="80" rx="12" fill="#EAE1D1"/>
-      <path d="M222 692v22M248 692v22M274 692v22M300 692v22M326 692v22M352 692v22M378 692v22M404 692v22M430 692v22M456 692v22M482 692v22M508 692v22M534 692v22M560 692v22" stroke="#D9CDB8" stroke-width="5" opacity=".85"/>
+      <rect x="222" y="600" width="356" height="92" rx="12" fill="#E3D6C0"/>
+      <rect x="236" y="546" width="328" height="86" rx="12" fill="#CDBB9F"/>
+      <rect x="252" y="494" width="296" height="80" rx="12" fill="#E9DECC"/>
+      <path d="M222 692v22M248 692v22M274 692v22M300 692v22M326 692v22M352 692v22M378 692v22M404 692v22M430 692v22M456 692v22M482 692v22M508 692v22M534 692v22M560 692v22" stroke="#C9B79A" stroke-width="5" opacity=".9"/>
       <path d="M236 632h328M252 580h296" stroke="#8E7E66" stroke-width="1" opacity=".12"/>
       <path d="M548 494c30 6 34 34 20 60" fill="none" stroke="#8E7E66" stroke-width="2" opacity=".2"/>
     </g>
