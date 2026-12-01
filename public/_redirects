@@ -1,0 +1,20 @@
+# Cloudflare Pages rewrites (status 200 keeps the public URL).
+# Source order matters: first match wins.
+/ /store/index.html 200
+/shop /store/shop.html 200
+/cart /store/cart.html 200
+/checkout /store/checkout.html 200
+/order-confirmation /store/order-confirmation.html 200
+/account /store/account.html 200
+/login /store/login.html 200
+/register /store/register.html 200
+/about /store/about.html 200
+/contact /store/contact.html 200
+/delivery-returns /store/delivery-returns.html 200
+/faqs /store/faqs.html 200
+/privacy /store/privacy.html 200
+/cookies /store/cookies.html 200
+/terms /store/terms.html 200
+/product/:slug /store/product.html?slug=:slug 200
+/admin /admin/index.html 200
+/admin/* /admin/index.html 200

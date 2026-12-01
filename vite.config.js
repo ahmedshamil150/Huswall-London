@@ -5,9 +5,9 @@ import { readFileSync, existsSync } from 'node:fs';
 const root = process.cwd();
 
 /**
- * Clean URLs (e.g. /shop, /product/cedar-candle) are handled by Vercel in
- * production. This middleware reproduces the same behaviour under `vite dev`
- * so both environments resolve the identical paths.
+ * Clean URLs (e.g. /shop, /product/cedar-candle) are handled by
+ * `public/_redirects` on Cloudflare Pages. This middleware reproduces the same
+ * behaviour under `vite dev` so both environments resolve identical paths.
  */
 function cleanUrlsDev() {
   const pageMap = {
