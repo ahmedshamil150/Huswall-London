@@ -1,4 +1,4 @@
-import { env, flags } from '../../../api/_lib/env.js';
+import { env, flags } from '../../../server/env.js';
 import { SupplierNotConfiguredError } from '../connector.js';
 import { AwDropshipClient } from './client.js';
 import { normaliseFeed, extractRows, mapOrderStatus, extractTracking } from './mapper.js';

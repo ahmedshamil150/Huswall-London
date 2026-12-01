@@ -277,7 +277,7 @@ Relevant files:
 - `integrations/suppliers/aw-dropship/client.js` — HTTP operations.
 - `integrations/suppliers/aw-dropship/connector.js` — capabilities and calls.
 - `integrations/suppliers/aw-dropship/sync-service.js` — sync and polling.
-- `api/admin/orders/[id].js` — `submit_supplier`, `sync_supplier` actions.
+- `api/index.js` — `submit_supplier`, `sync_supplier` admin order actions.
 
 ## Operational risks
 

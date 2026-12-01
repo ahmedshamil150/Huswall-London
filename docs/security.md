@@ -102,7 +102,7 @@ and prices inside a transaction.
 
 ## Input validation and sanitisation
 
-`api/_lib/validate.js` provides:
+`server/validate.js` provides:
 
 - email, UK postcode, country, phone and name validation;
 - length limits and control-character stripping;
@@ -112,7 +112,7 @@ and prices inside a transaction.
 - idempotency-key validation;
 - checkout schema validation.
 
-`api/_lib/http.js`:
+`server/http.js`:
 
 - rejects wrong methods (`405`);
 - requires `application/json` for JSON endpoints (`415`);
@@ -120,7 +120,7 @@ and prices inside a transaction.
 - parses JSON safely (`400`);
 - never includes stack traces in responses.
 
-`api/_lib/supabase.js` translates known database errors into safe domain errors
+`server/supabase.js` translates known database errors into safe domain errors
 and logs unexpected details without returning them.
 
 Output encoding:
@@ -171,9 +171,9 @@ Limitations:
 - No frontend action marks an order paid.
 - Stripe webhooks are verified with HMAC-SHA256 over
   `${timestamp}.${rawBody}` and a 300-second tolerance.
-- The webhook uses Vercel's web-standard handler and reads the unparsed body with
-  `request.text()`. Vercel's Node helper would parse JSON and invalidate the
-  signature, so it is deliberately not used for this endpoint.
+- The webhook consumes the raw request stream and verifies the signature before
+  parsing. Vercel's `req.body` helper is deliberately not used because it would
+  parse the JSON and change the bytes covered by the signature.
 - Multiple `v1` signatures are supported for secret rotation.
 - Only completed sessions with captured payment, or asynchronous payment
   success, can mark an order paid.

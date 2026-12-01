@@ -90,6 +90,21 @@ Vercel detects the `api/` directory as serverless functions. `vercel.json`
 provides clean URLs, sitemap/robots rewrites, the cron schedule and security
 headers.
 
+### Hobby function limit
+
+Hobby allows **12 Serverless Functions per deployment**, and Vercel creates one
+function for every supported file under `api/` — including files in
+subdirectories. All endpoints therefore run through the single
+`api/index.js` router, and shared modules live in `server/`, outside `api/`.
+
+Never place helpers inside `api/`. Doing so produces:
+
+> No more than 12 Serverless Functions can be added to a Deployment on the
+> Hobby plan.
+
+New endpoints belong in the `ROUTES` table in `api/index.js`; new shared code
+belongs in `server/`.
+
 ## 4. Environment variables
 
 Add these in **Project → Settings → Environment Variables**. Use the production

@@ -187,7 +187,7 @@ The service role bypasses RLS. It is used only inside serverless functions.
 - Line totals are protected by:
   `line_total_minor = unit_price_minor * quantity`.
 - Formatting happens only at the edge (`shared/js/money.js`,
-  `api/_lib/email-templates.js`).
+  `server/email-templates.js`).
 
 ## Stock rules
 

@@ -5,7 +5,7 @@ import {
   validateCheckoutInput,
   validateContactInput,
   validateNewsletterInput
-} from '../api/_lib/validate.js';
+} from '../server/validate.js';
 
 const productId = '11111111-1111-4111-8111-111111111111';
 const variantId = '22222222-2222-4222-8222-222222222222';

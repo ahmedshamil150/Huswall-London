@@ -107,10 +107,8 @@ middleware during development. Both use the same path map.
 ```text
 store/                  Customer-facing HTML pages, styles and page scripts
 admin/                  Admin SPA shell, styles and hash-routed views
-api/                    Vercel serverless endpoints
-  _lib/                 Server helpers: env, HTTP, validation, orders, email, admin
-  admin/                Admin-only endpoints (Bearer token + admin profile required)
-  cart/ checkout/ orders/ payments/ store/ cron/
+api/                    One Vercel function (api/index.js) routing every /api path
+server/                 Server helpers: env, HTTP, validation, orders, email, admin
 integrations/
   payments/             Provider contract, registry, manual and Stripe adapters
   suppliers/            Connector contract, registry, AW Dropship adapter and sync

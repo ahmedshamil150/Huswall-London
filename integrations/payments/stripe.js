@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { env } from '../../api/_lib/env.js';
-import { formatMoney } from '../../api/_lib/email-templates.js';
+import { env } from '../../server/env.js';
+import { formatMoney } from '../../server/email-templates.js';
 import { PaymentError } from './provider.js';
 
 /**

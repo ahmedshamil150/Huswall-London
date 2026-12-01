@@ -1,4 +1,4 @@
-import { serviceClient } from '../../../api/_lib/supabase.js';
+import { serviceClient } from '../../../server/supabase.js';
 import { createHash } from 'node:crypto';
 import { createSupplierConnector } from '../registry.js';
 import { SupplierError } from '../connector.js';

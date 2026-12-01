@@ -16,8 +16,9 @@ Browser
         ├── Supabase Auth         ──► session token
         └── /api/admin/*          ──► Bearer token + service role, admin checks
 
-Vercel serverless functions (/api)
-  ├── api/_lib/*                  ──► env, HTTP, validation, orders, email, admin
+Vercel serverless function (/api)
+  ├── api/index.js                ──► single path router for every endpoint
+  ├── server/*                    ──► env, HTTP, validation, orders, email, admin
   ├── integrations/payments/*     ──► manual | stripe registry
   ├── integrations/suppliers/*    ──► AW Dropship connector + sync
   └── Supabase service role       ──► SECURITY DEFINER functions and transactional writes
@@ -38,8 +39,8 @@ Why this split:
 | `store/` | Customer pages, page scripts, storefront styles |
 | `admin/` | Admin shell, views, admin styles |
 | `shared/js/` | Browser modules shared by storefront pages |
-| `api/_lib/` | Server helpers and domain services |
-| `api/admin/` | Admin-only API endpoints |
+| `api/index.js` | The only Vercel function; routes every `/api/*` path |
+| `server/` | Server helpers and domain services |
 | `integrations/payments/` | Provider contract, registry, manual and Stripe |
 | `integrations/suppliers/` | Connector contract, registry, AW Dropship adapter |
 | `supabase/migrations/` | Schema, RLS, functions, seed, storage, operations |
@@ -141,7 +142,7 @@ The server verifies the token with Supabase, then uses the service role.
 | `/api/admin/newsletter` | Subscribers |
 | `/api/admin/email-log` | Transactional email audit trail |
 
-`api/_lib/http.js` wraps every handler with consistent JSON errors, method
+`server/http.js` wraps every handler with consistent JSON errors, method
 checks, body limits and security headers. Errors expose a stable `code` and a
 safe `message`; internal database or provider details are logged server-side.
 
@@ -241,11 +242,11 @@ generic status change.
 - Adds delivery as a separate line when shipping is non-zero, so the session
   total matches the order total.
 - Expires the session after one hour.
-- `/api/payments/webhook` uses Vercel's web-standard `POST(request)` handler so
-  `request.text()` preserves the exact bytes. It verifies `Stripe-Signature`
-  HMAC-SHA256 over `${timestamp}.${rawBody}` with a 300-second tolerance before
-  parsing or writing anything. A Node `(req, res)` handler would receive an
-  already-parsed body and break the signature.
+- `/api/payments/webhook` reads the raw request stream so the exact bytes are
+  preserved. It verifies `Stripe-Signature` HMAC-SHA256 over
+  `${timestamp}.${rawBody}` with a 300-second tolerance before parsing or
+  writing anything. Vercel's `req.body` helper is not used because it parses
+  JSON and would invalidate the signature.
 - Only `checkout.session.completed` with `payment_status = paid`, or
   `checkout.session.async_payment_succeeded`, can mark an order paid.
 - Returning non-2xx on a processing failure lets Stripe retry safely.
@@ -272,7 +273,7 @@ never the token itself. Tokens are read server-side at request time.
 
 ## Email
 
-`api/_lib/email.js` has two providers:
+`server/email.js` has two providers:
 
 - `log` (default): records the intended message in `email_log` with status
   `logged`; nothing is sent.

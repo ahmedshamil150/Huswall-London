@@ -1,4 +1,4 @@
-import { manualPaymentInstructions, isManualPaymentConfigured } from '../../api/_lib/orders.js';
+import { manualPaymentInstructions, isManualPaymentConfigured } from '../../server/orders.js';
 import { PaymentError } from './provider.js';
 
 /**

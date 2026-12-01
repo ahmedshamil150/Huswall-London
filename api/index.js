@@ -1,22 +1,22 @@
 import { createHash } from 'node:crypto';
-import { handler, ok, fail, AppError, assertMethod, requireJson, json } from './_lib/http.js';
-import { serviceClient, requireAdmin, translateDbError, getAuthenticatedUser } from './_lib/supabase.js';
-import { env, siteUrl, flags } from './_lib/env.js';
-import { enforceRateLimit } from './_lib/rate-limit.js';
-import { validateCartItems, validateCheckoutInput, validateContactInput, validateNewsletterInput, validateIdempotencyKey, normaliseEmail, isEmail } from './_lib/validate.js';
-import { parsePagination, slugify, cleanSlug, validateProductInput, SETTINGS_SPEC, validateSettingsInput, cleanText, cleanMultiline, asInt, asBoolean } from './_lib/admin.js';
-import { resolveCart } from './_lib/cart-service.js';
-import { loadShippingSettings, calculateShipping, shippingRegions, shippingNote, storeCurrency } from './_lib/shipping.js';
-import { getPaymentProvider, requirePaymentProvider, paymentProviderStatus } from '../../integrations/payments/registry.js';
-import { createSupplierConnector } from '../../integrations/suppliers/registry.js';
-import { syncSupplier, refreshSupplierOrderStatus } from '../../integrations/suppliers/aw-dropship/sync-service.js';
-import { sendOrderEmail, sendSafely } from './_lib/email.js';
+import { handler, ok, fail, AppError, assertMethod, requireJson, json } from '../server/http.js';
+import { serviceClient, requireAdmin, translateDbError, getAuthenticatedUser } from '../server/supabase.js';
+import { env, siteUrl, flags } from '../server/env.js';
+import { enforceRateLimit } from '../server/rate-limit.js';
+import { validateCartItems, validateCheckoutInput, validateContactInput, validateNewsletterInput, validateIdempotencyKey, normaliseEmail, isEmail, cleanText, cleanMultiline, asInt, asBoolean } from '../server/validate.js';
+import { parsePagination, slugify, cleanSlug, validateProductInput, SETTINGS_SPEC, validateSettingsInput } from '../server/admin.js';
+import { resolveCart } from '../server/cart-service.js';
+import { loadShippingSettings, calculateShipping, shippingRegions, shippingNote, storeCurrency } from '../server/shipping.js';
+import { getPaymentProvider, requirePaymentProvider, paymentProviderStatus } from '../integrations/payments/registry.js';
+import { createSupplierConnector } from '../integrations/suppliers/registry.js';
+import { syncSupplier, refreshSupplierOrderStatus } from '../integrations/suppliers/aw-dropship/sync-service.js';
+import { sendOrderEmail, sendSafely } from '../server/email.js';
 import {
   getOrderByAccess, getOrderById, getOrderItems, markOrderPaid, orderAccessUrl, manualPaymentInstructions,
   sendDispatchEmail, sendCancellationEmail, publicOrder
-} from './_lib/orders.js';
-import { validateImages, validateCategoryIds, validateVariants } from './_lib/admin.js';
-import { loadAdminProduct, replaceImages, replaceCategories, syncVariants } from './_lib/product-admin.js';
+} from '../server/orders.js';
+import { validateImages, validateCategoryIds, validateVariants } from '../server/admin.js';
+import { loadAdminProduct, replaceImages, replaceCategories, syncVariants } from '../server/product-admin.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -31,10 +31,15 @@ function originalUrl(req) {
 
 function pathSegments(req) {
   const url = new URL(originalUrl(req), 'http://localhost');
-  return url.pathname.slice('/api'.length).split('/').filter(Boolean);
+  // Vercel preserves the public path inside the function, so the SEO
+  // rewrites arrive as /sitemap.xml and /robots.txt rather than /api/*.
+  if (url.pathname === '/sitemap.xml') return ['sitemap'];
+  if (url.pathname === '/robots.txt') return ['robots'];
+  const pathname = url.pathname.startsWith('/api') ? url.pathname.slice('/api'.length) : url.pathname;
+  return pathname.split('/').filter(Boolean);
 }
 
-async function readBody(req, maxBytes = 64 * 1024) {
+async function readRawBody(req, maxBytes = 64 * 1024) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
@@ -42,9 +47,14 @@ async function readBody(req, maxBytes = 64 * 1024) {
     if (size > maxBytes) throw new AppError('PAYLOAD_TOO_LARGE', 'Request body is too large.', 413);
     chunks.push(chunk);
   }
-  if (!chunks.length) return {};
+  return Buffer.concat(chunks);
+}
+
+async function readBody(req, maxBytes = 64 * 1024) {
+  const raw = await readRawBody(req, maxBytes);
+  if (!raw.length) return {};
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    return JSON.parse(raw.toString('utf8'));
   } catch {
     throw new AppError('INVALID_JSON', 'Request body must be valid JSON.', 400);
   }
@@ -367,15 +377,16 @@ async function handlePaymentsWebhook(req, res) {
   if (!secret) {
     return fail(res, Object.assign(new Error('Webhook is not configured.'), { code: 'WEBHOOK_NOT_CONFIGURED', status: 503 }));
   }
-  const body = await readBody(req, 512 * 1024);
+  // Stripe signs the exact bytes sent, so verify before parsing.
+  const rawBody = await readRawBody(req, 512 * 1024);
   try {
-    const { verifyStripeSignature } = await import('../../integrations/payments/stripe.js');
-    verifyStripeSignature({ payload: body, header: req.headers['stripe-signature'], secret });
+    const { verifyStripeSignature } = await import('../integrations/payments/stripe.js');
+    verifyStripeSignature({ payload: rawBody.toString('utf8'), header: req.headers['stripe-signature'], secret });
   } catch (error) {
     return fail(res, Object.assign(new Error('Invalid Stripe signature.'), { code: 'INVALID_SIGNATURE', status: 400, expose: true }));
   }
   let event;
-  try { event = JSON.parse(Buffer.from(body).toString('utf8')); } catch {
+  try { event = JSON.parse(rawBody.toString('utf8')); } catch {
     return fail(res, Object.assign(new Error('Webhook body must be valid JSON.'), { code: 'INVALID_JSON', status: 400 }));
   }
   const type = String(event?.type || '');

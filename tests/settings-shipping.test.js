@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calculateShipping, shippingRegions, storeCurrency } from '../api/_lib/shipping.js';
-import { validateSettingsInput } from '../api/_lib/admin.js';
+import { calculateShipping, shippingRegions, storeCurrency } from '../server/shipping.js';
+import { validateSettingsInput } from '../server/admin.js';
 
 test('shipping defaults to zero when no rate is configured', () => {
   assert.equal(calculateShipping(1000, {}), 0);

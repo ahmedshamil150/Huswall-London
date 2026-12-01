@@ -1,4 +1,4 @@
-import { env, flags } from '../../api/_lib/env.js';
+import { env, flags } from '../../server/env.js';
 import { manualPaymentProvider } from './manual.js';
 import { createStripeCheckout, isStripeConfigured } from './stripe.js';
 
