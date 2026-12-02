@@ -7,6 +7,9 @@
   "name": "huswall-london",
   "compatibility_date": "2026-12-01",
   "assets": {
-    "directory": "./dist"
+    "directory": "./dist",
+    // Keep explicit .html targets in _redirects from being canonicalised,
+    // which otherwise creates an infinite rewrite loop.
+    "html_handling": "none"
   }
 }

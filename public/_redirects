@@ -17,4 +17,3 @@
 /terms /store/terms.html 200
 /product/:slug /store/product.html?slug=:slug 200
 /admin /admin/index.html 200
-/admin/* /admin/index.html 200
