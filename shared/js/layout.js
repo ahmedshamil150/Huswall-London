@@ -3,7 +3,6 @@ import { getSession } from './auth.js';
 import { getSettings } from './settings.js';
 import { escapeHtml, icons, initReveal } from './dom.js';
 import { initAnalytics } from './seo.js';
-import { isSupabaseConfigured } from './config.js';
 
 const NAV = [
   { label: 'Shop', href: '/shop' },
@@ -254,19 +253,6 @@ export async function initLayout({ renderHeader = true, renderFooter = true } = 
 
   wireLayout(signedIn);
   initAnalytics();
-
-  // Developer-facing hint only while running locally. The storefront itself
-  // handles an unconfigured catalogue with considered waiting states.
-  if (!isSupabaseConfigured && import.meta.env.DEV) {
-    const banner = document.createElement('div');
-    banner.className = 'notice notice--warn';
-    banner.style.margin = '1rem auto';
-    banner.style.maxWidth = '1280px';
-    banner.innerHTML =
-      'Store configuration is incomplete. Add <code>VITE_SUPABASE_URL</code> and ' +
-      '<code>VITE_SUPABASE_ANON_KEY</code> to your environment — see <code>docs/setup.md</code>.';
-    header?.after(banner);
-  }
 
   return settings;
 }

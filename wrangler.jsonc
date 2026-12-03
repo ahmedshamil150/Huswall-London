@@ -1,15 +1,34 @@
 {
-  // Cloudflare Workers static assets.
+  // Cloudflare Worker: static storefront + D1/R2-backed API.
   // The Vite build writes the site to ./dist; Wrangler serves that directory
   // and honours the _redirects / _headers files copied from public/.
-  // Having this file stops Wrangler from trying to auto-configure Vite
-  // (which requires Vite >= 6 and is not needed for a static storefront).
   "name": "huswall-london",
+  "main": "worker/index.js",
   "compatibility_date": "2026-12-01",
+  "preview_urls": false,
   "assets": {
     "directory": "./dist",
+    "binding": "ASSETS",
     // Keep explicit .html targets in _redirects from being canonicalised,
     // which otherwise creates an infinite rewrite loop.
-    "html_handling": "none"
+    "html_handling": "none",
+    // Send API, media and SEO requests to the Worker before the asset server.
+    "run_worker_first": ["/api/*", "/media/*", "/sitemap.xml", "/robots.txt"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "huswall-london-db",
+      "database_id": "b68bfe10-0b8e-42b9-a750-ae399378cd10"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "MEDIA",
+      "bucket_name": "huswall-media"
+    }
+  ],
+  "vars": {
+    "ADMIN_EMAIL": "admin@hasswelllondon.co.uk"
   }
 }

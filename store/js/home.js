@@ -3,7 +3,6 @@ import { getProducts, getCategories } from '/shared/js/catalog.js';
 import { renderProductGrid } from '/shared/js/components/product-card.js';
 import { getSettings } from '/shared/js/settings.js';
 import { setMeta, organisationJsonLd } from '/shared/js/seo.js';
-import { isSupabaseConfigured } from '/shared/js/config.js';
 import { qs, escapeHtml } from '/shared/js/dom.js';
 
 // The three editorial corners of the house. Used as a graceful fallback when the
@@ -115,14 +114,6 @@ async function init() {
   const bestContainer = qs('#best-sellers');
   const newContainer = qs('#new-arrivals');
   const newSection = newContainer?.closest('section');
-
-  // Before Supabase is connected, show one considered waiting panel rather than
-  // repeating a developer-facing error in every product grid.
-  if (!isSupabaseConfigured) {
-    if (bestContainer) renderWaitingState(bestContainer);
-    newSection?.remove();
-    return;
-  }
 
   const [best, latest] = await Promise.allSettled([
     getProducts({ bestSeller: true, pageSize: 4, sort: 'popular' }),

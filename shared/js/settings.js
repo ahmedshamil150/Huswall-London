@@ -1,4 +1,7 @@
-import { supabase } from './supabase.js';
+/**
+ * Public store settings, loaded from the Worker API and cached for the page
+ * lifetime. Only rows marked is_public in D1 are returned.
+ */
 
 const DEFAULTS = {
   'store.name': 'Hasswell London',
@@ -20,23 +23,21 @@ const DEFAULTS = {
 let cache = null;
 let pending = null;
 
-/**
- * Public store settings are readable by anonymous users when is_public = true.
- * Values are cached for the page lifetime.
- */
 export async function getSettings() {
   if (cache) return cache;
   if (pending) return pending;
 
   pending = (async () => {
-    if (!supabase) return { ...DEFAULTS };
-    const { data, error } = await supabase.from('store_settings').select('key, value').eq('is_public', true);
-    if (error) {
-      console.warn('[settings] Could not load public settings:', error.message);
-      return { ...DEFAULTS };
+    let payload = null;
+    try {
+      const response = await fetch('/api/store/settings', { headers: { accept: 'application/json' } });
+      if (response.ok) payload = await response.json();
+    } catch {
+      payload = null;
     }
+
     const merged = { ...DEFAULTS };
-    for (const row of data ?? []) merged[row.key] = row.value;
+    for (const [key, value] of Object.entries(payload?.settings ?? {})) merged[key] = value;
     cache = merged;
     return merged;
   })().finally(() => {

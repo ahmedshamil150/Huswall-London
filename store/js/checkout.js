@@ -87,6 +87,8 @@ function renderPaymentNote() {
   const button = qs('#place-order');
   const note = qs('#payment-note');
 
+  button.disabled = !provider;
+
   if (provider === 'stripe') {
     text.textContent =
       'You will be redirected to our secure card payment provider to complete payment. Card details never touch our servers.';
@@ -274,6 +276,8 @@ async function placeOrder() {
       INVALID_EMAIL: 'Please check your email address.',
       PAYMENT_PROVIDER_UNAVAILABLE:
         'Payments are not available at the moment, so no order was placed. Your card has not been charged.',
+      PAYMENTS_NOT_CONFIGURED:
+        'Online payment is not available yet, so no order was placed. Please contact us and we will help you order.',
       PAYMENT_INIT_FAILED:
         'Your order was reserved but the payment page could not be opened. Do not pay again — contact us with your order number.'
     };

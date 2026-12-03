@@ -35,6 +35,19 @@ const GROUPS = [
     ]
   },
   {
+    title: 'Payments',
+    description:
+      'Bank-transfer checkout is only offered when real account details are entered below. Leave it disabled to take enquiries only.',
+    keys: [
+      'payments.manual_enabled',
+      'payments.bank_name',
+      'payments.account_name',
+      'payments.sort_code',
+      'payments.account_number',
+      'payments.instructions'
+    ]
+  },
+  {
     title: 'Legal',
     description: 'Registration details shown on the legal pages and invoices.',
     keys: ['legal.company_number', 'legal.vat_number']
@@ -56,7 +69,13 @@ const LABELS = {
   'shipping.regions': 'Delivery regions',
   'shipping.returns_window_days': 'Returns window (days)',
   'legal.company_number': 'Company number',
-  'legal.vat_number': 'VAT number'
+  'legal.vat_number': 'VAT number',
+  'payments.manual_enabled': 'Bank-transfer checkout',
+  'payments.bank_name': 'Bank name',
+  'payments.account_name': 'Account name',
+  'payments.sort_code': 'Sort code',
+  'payments.account_number': 'Account number',
+  'payments.instructions': 'Payment instructions'
 };
 
 const HINTS = {
@@ -67,11 +86,17 @@ const HINTS = {
   'shipping.estimate': 'Only state a timeframe you can actually meet.',
   'shipping.regions': 'Comma-separated two-letter country codes, e.g. GB, IE, FR.',
   'shipping.returns_window_days': 'Does not override your legal obligations.',
-  'store.social.instagram': 'Full URL including https://.'
+  'store.social.instagram': 'Full URL including https://.',
+  'payments.manual_enabled': 'Only enable after the account details below are correct.',
+  'payments.bank_name': 'Shown to the customer on their order confirmation.',
+  'payments.sort_code': 'UK sort code, e.g. 00-00-00.',
+  'payments.account_number': 'The account that will receive customer payments.',
+  'payments.instructions': 'Extra wording shown on the confirmation page, e.g. payment timeframe.'
 };
 
 function valueFor(item, key) {
   const value = item?.value;
+  if (typeof value === 'boolean') return value ? '1' : '0';
   if (Array.isArray(value)) return value.join(', ');
   if (value === null || value === undefined) return '';
   return String(value);
@@ -86,15 +111,20 @@ function fieldFor(key, spec, value) {
     spec.type === 'regions'
       ? `<input class="input" id="${id}" data-setting="${escapeHtml(key)}" data-type="regions"
            type="text" value="${escapeHtml(value)}" placeholder="GB, IE, FR">`
-      : spec.type === 'int'
-        ? `<input class="input" id="${id}" data-setting="${escapeHtml(key)}" data-type="int"
-             type="number" min="${spec.min ?? 0}" max="${spec.max ?? 100000000}" step="1"
-             value="${escapeHtml(value)}">`
-        : spec.type === 'email'
-          ? `<input class="input" id="${id}" data-setting="${escapeHtml(key)}" data-type="string"
-               type="email" maxlength="${spec.max || 254}" value="${escapeHtml(value)}">`
-          : `<input class="input" id="${id}" data-setting="${escapeHtml(key)}" data-type="string"
-               type="text" maxlength="${spec.max || 300}" value="${escapeHtml(value)}">`;
+      : spec.type === 'bool'
+        ? `<select class="input" id="${id}" data-setting="${escapeHtml(key)}" data-type="bool">
+             <option value="1"${value === '1' ? ' selected' : ''}>Enabled</option>
+             <option value="0"${value === '0' ? ' selected' : ''}>Disabled</option>
+           </select>`
+        : spec.type === 'int'
+          ? `<input class="input" id="${id}" data-setting="${escapeHtml(key)}" data-type="int"
+               type="number" min="${spec.min ?? 0}" max="${spec.max ?? 100000000}" step="1"
+               value="${escapeHtml(value)}">`
+          : spec.type === 'email'
+            ? `<input class="input" id="${id}" data-setting="${escapeHtml(key)}" data-type="string"
+                 type="email" maxlength="${spec.max || 254}" value="${escapeHtml(value)}">`
+            : `<input class="input" id="${id}" data-setting="${escapeHtml(key)}" data-type="string"
+                 type="text" maxlength="${spec.max || 300}" value="${escapeHtml(value)}">`;
 
   return `<div class="field">
     <label for="${id}">${escapeHtml(label)}</label>
@@ -148,6 +178,33 @@ export async function renderSettings(view) {
     </form>
 
     <section class="card" style="margin-top:1.2rem">
+      <div class="card__head"><h3>Administrator password</h3></div>
+      <div class="card__body">
+        <p class="small muted" style="margin-bottom:1rem">
+          Change the password used to sign in to this dashboard. Use at least 12 characters.
+        </p>
+        <div id="password-notice" hidden></div>
+        <form id="password-form" class="form-grid">
+          <div class="field">
+            <label for="current-password">Current password</label>
+            <input id="current-password" name="current_password" type="password" autocomplete="current-password" required>
+          </div>
+          <div class="field">
+            <label for="new-password">New password</label>
+            <input id="new-password" name="new_password" type="password" autocomplete="new-password" minlength="12" required>
+          </div>
+          <div class="field">
+            <label for="confirm-password">Confirm new password</label>
+            <input id="confirm-password" name="confirm_password" type="password" autocomplete="new-password" minlength="12" required>
+          </div>
+          <div class="field field--full">
+            <button class="btn" type="submit" id="save-password">Update password</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <section class="card" style="margin-top:1.2rem">
       <div class="card__head"><h3>Configuration notes</h3></div>
       <div class="card__body stack small">
         ${notice(
@@ -155,7 +212,7 @@ export async function renderSettings(view) {
           'warn'
         )}
         ${notice(
-          'Payment provider keys, email credentials and supplier tokens are environment variables in Vercel, not database settings. They are never shown in this dashboard.',
+          'Card-processor keys, email credentials and supplier tokens are Worker secrets, not database settings. They are never shown in this dashboard. Bank-transfer details are stored here and revealed only to customers who place an order.',
           ''
         )}
       </div>
@@ -186,6 +243,8 @@ export async function renderSettings(view) {
           return;
         }
         settings[key] = number;
+      } else if (type === 'bool') {
+        settings[key] = raw === '1';
       } else if (type === 'regions') {
         const regions = raw
           .split(',')
@@ -212,6 +271,44 @@ export async function renderSettings(view) {
       errorBox.hidden = false;
       errorBox.innerHTML = notice(escapeHtml(error.message), 'error');
       errorBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } finally {
+      setBusy(button, false);
+    }
+  });
+
+  const passwordForm = view.querySelector('#password-form');
+  const passwordNotice = view.querySelector('#password-notice');
+  passwordForm?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    passwordNotice.hidden = true;
+
+    const current = passwordForm.elements.current_password.value;
+    const next = passwordForm.elements.new_password.value;
+    const confirm = passwordForm.elements.confirm_password.value;
+
+    if (next.length < 12) {
+      passwordNotice.hidden = false;
+      passwordNotice.innerHTML = notice('Use a new password of at least 12 characters.', 'error');
+      return;
+    }
+    if (next !== confirm) {
+      passwordNotice.hidden = false;
+      passwordNotice.innerHTML = notice('The new passwords do not match.', 'error');
+      return;
+    }
+
+    const button = view.querySelector('#save-password');
+    setBusy(button, true, 'Updating…');
+    try {
+      await adminApi('/password', {
+        method: 'POST',
+        body: { current_password: current, new_password: next }
+      });
+      passwordForm.reset();
+      toast('Password updated.', 'success');
+    } catch (error) {
+      passwordNotice.hidden = false;
+      passwordNotice.innerHTML = notice(escapeHtml(error.message), 'error');
     } finally {
       setBusy(button, false);
     }

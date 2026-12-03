@@ -1,5 +1,4 @@
-import { getSession, getProfile, signIn, signOut } from '/shared/js/auth.js';
-import { isSupabaseConfigured } from '/shared/js/config.js';
+import { getProfile, signIn, signOut } from './auth.js';
 import { escapeHtml, setBusy } from '/shared/js/dom.js';
 import { renderDashboard } from './views/dashboard.js';
 import { renderProducts, renderProductEditor } from './views/products.js';
@@ -70,8 +69,7 @@ function showLogin(message = '') {
         <p class="lede">Administrator sign-in. Customer accounts cannot open this dashboard.</p>
         ${message ? `<div class="notice notice--error" style="margin-top:1.2rem">${escapeHtml(message)}</div>` : ''}
         ${
-          isSupabaseConfigured
-            ? `<form id="login-form" novalidate>
+          `<form id="login-form" novalidate>
                  <div class="field" style="margin-top:1.2rem">
                    <label for="login-email">Email</label>
                    <input id="login-email" name="email" type="email" autocomplete="username" required>
@@ -83,9 +81,6 @@ function showLogin(message = '') {
                  <div class="field__error" id="login-error" role="alert"></div>
                  <button class="btn" type="submit" id="login-submit">Sign in</button>
                </form>`
-            : `<div class="notice notice--warn" style="margin-top:1.2rem">
-                 Supabase is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to the environment.
-               </div>`
         }
         <div class="login-foot">
           <a href="/" class="link">View store</a>
@@ -118,7 +113,8 @@ function showLogin(message = '') {
       }
       state.profile = profile;
       renderShell();
-      renderRoute();
+      if (!window.location.hash) window.location.hash = '#/dashboard';
+      else renderRoute();
     } catch (error) {
       errorBox.textContent =
         error?.message === 'Invalid login credentials'
@@ -192,8 +188,8 @@ function renderShell() {
 
 function parseRoute() {
   const raw = window.location.hash.replace(/^#\/?/, '');
-  const [name = 'dashboard', id = null] = raw.split('/');
-  return { name, id };
+  const [rawName = '', id = null] = raw.split('/');
+  return { name: rawName || 'dashboard', id };
 }
 
 function setActiveNav(name) {
@@ -256,25 +252,15 @@ window.addEventListener('admin:unauthorised', () => {
 });
 
 async function boot() {
-  if (!isSupabaseConfigured) {
-    showLogin();
-    return;
-  }
-
   try {
-    const session = await getSession();
-    if (!session) {
+    const profile = await getProfile();
+    if (!profile) {
       showLogin();
       return;
     }
-    const profile = await getProfile();
-    if (!profile || profile.role !== 'admin' || !profile.is_active) {
+    if (profile.role !== 'admin' || !profile.is_active) {
       await signOut();
-      showLogin(
-        new URLSearchParams(window.location.search).get('error') === 'forbidden'
-          ? 'That account does not have administrator access.'
-          : ''
-      );
+      showLogin('That account does not have administrator access.');
       return;
     }
     state.profile = profile;

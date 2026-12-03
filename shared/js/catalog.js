@@ -1,29 +1,35 @@
-import { supabase, requireSupabase } from './supabase.js';
+/**
+ * Storefront catalogue client.
+ *
+ * Reads from the Cloudflare Worker API (D1) instead of Supabase. The shapes
+ * returned by /api/catalog/* intentionally mirror the previous PostgREST
+ * selects so the product cards and product page did not need rewriting.
+ */
 
-const PRODUCT_SELECT = `
-  id, sku, slug, name, brand, short_description, description,
-  price_minor, compare_at_price_minor, currency, availability,
-  is_featured, is_best_seller, is_new_arrival, sales_count,
-  weight_grams, meta_title, meta_description, published_at, created_at,
-  product_images ( url, alt, sort_order, is_primary ),
-  product_categories ( categories ( id, name, slug ) ),
-  product_variants ( id, sku, name, options, price_minor, compare_at_price_minor, availability, is_active, sort_order )
-`;
+async function apiGet(path, params = {}) {
+  const url = new URL(path, window.location.origin);
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === '' || value === false) continue;
+    url.searchParams.set(key, value === true ? '1' : String(value));
+  }
 
-const SORTS = {
-  featured: { column: 'is_featured', ascending: false },
-  newest: { column: 'published_at', ascending: false },
-  popular: { column: 'sales_count', ascending: false },
-  price_asc: { column: 'price_minor', ascending: true },
-  price_desc: { column: 'price_minor', ascending: false },
-  name_asc: { column: 'name', ascending: true }
-};
+  let response;
+  try {
+    response = await fetch(url, { headers: { accept: 'application/json' } });
+  } catch {
+    throw new Error('We could not reach the shop. Check your connection and try again.');
+  }
 
-function sanitiseSearch(term) {
-  return String(term)
-    .trim()
-    .slice(0, 60)
-    .replace(/[%,()]/g, ' ');
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+  if (!response.ok) {
+    throw new Error(payload?.error?.message || `Request failed (${response.status}).`);
+  }
+  return payload;
 }
 
 export function mapProduct(row) {
@@ -53,54 +59,23 @@ export function mapProduct(row) {
 }
 
 export async function getCategories() {
-  const db = requireSupabase();
-  const { data, error } = await db
-    .from('categories')
-    .select('id, name, slug, description, image_url, sort_order')
-    .eq('is_active', true)
-    .order('sort_order', { ascending: true });
-  if (error) throw error;
-  return data ?? [];
+  const data = await apiGet('/api/catalog/categories');
+  return data.items ?? [];
 }
 
 export async function getCategoryCounts() {
-  const db = requireSupabase();
-  const { data, error } = await db
-    .from('product_categories')
-    .select('category_id, products!inner(status)')
-    .eq('products.status', 'active');
-  if (error) {
+  try {
+    const categories = await getCategories();
+    return categories.reduce((acc, category) => {
+      acc[category.id] = category.product_count ?? 0;
+      return acc;
+    }, {});
+  } catch (error) {
     console.warn('[catalog] category counts unavailable:', error.message);
     return {};
   }
-  return (data ?? []).reduce((acc, row) => {
-    acc[row.category_id] = (acc[row.category_id] ?? 0) + 1;
-    return acc;
-  }, {});
 }
 
-async function productIdsForCategory(categorySlug) {
-  const db = requireSupabase();
-  const { data: category, error: categoryError } = await db
-    .from('categories')
-    .select('id')
-    .eq('slug', categorySlug)
-    .eq('is_active', true)
-    .maybeSingle();
-  if (categoryError) throw categoryError;
-  if (!category) return [];
-
-  const { data, error } = await db
-    .from('product_categories')
-    .select('product_id')
-    .eq('category_id', category.id);
-  if (error) throw error;
-  return (data ?? []).map((row) => row.product_id);
-}
-
-/**
- * Paginated catalogue query. All filtering happens in Postgres.
- */
 export async function getProducts({
   categorySlug = null,
   search = '',
@@ -113,115 +88,59 @@ export async function getProducts({
   inStockOnly = false,
   excludeId = null
 } = {}) {
-  const db = requireSupabase();
-  const safePage = Math.max(1, Number(page) || 1);
-  const safeSize = Math.min(48, Math.max(1, Number(pageSize) || 12));
+  const data = await apiGet('/api/catalog/products', {
+    category: categorySlug,
+    search,
+    sort,
+    page: Math.max(1, Number(page) || 1),
+    pageSize: Math.min(48, Math.max(1, Number(pageSize) || 12)),
+    featured: featured ? '1' : '',
+    best: bestSeller ? '1' : '',
+    new: newArrival ? '1' : '',
+    in_stock: inStockOnly ? '1' : '',
+    exclude: excludeId
+  });
 
-  let query = db
-    .from('products')
-    .select(PRODUCT_SELECT, { count: 'exact' })
-    .eq('status', 'active');
-
-  if (categorySlug) {
-    const ids = await productIdsForCategory(categorySlug);
-    if (!ids.length) return { items: [], total: 0, page: safePage, pageSize: safeSize, totalPages: 0 };
-    query = query.in('id', ids);
-  }
-  if (search) {
-    const term = sanitiseSearch(search);
-    if (term) {
-      query = query.or(
-        `name.ilike.%${term}%,sku.ilike.%${term}%,short_description.ilike.%${term}%,brand.ilike.%${term}%`
-      );
-    }
-  }
-  if (featured) query = query.eq('is_featured', true);
-  if (bestSeller) query = query.eq('is_best_seller', true);
-  if (newArrival) query = query.eq('is_new_arrival', true);
-  if (inStockOnly) query = query.in('availability', ['in_stock', 'low_stock', 'preorder']);
-  if (excludeId) query = query.neq('id', excludeId);
-
-  const sortSpec = SORTS[sort] ?? SORTS.featured;
-  query = query
-    .order(sortSpec.column, { ascending: sortSpec.ascending, nullsFirst: false })
-    .order('created_at', { ascending: false });
-
-  const from = (safePage - 1) * safeSize;
-  query = query.range(from, from + safeSize - 1);
-
-  const { data, count, error } = await query;
-  if (error) throw error;
-
-  const total = count ?? 0;
   return {
-    items: (data ?? []).map(mapProduct),
-    total,
-    page: safePage,
-    pageSize: safeSize,
-    totalPages: Math.max(1, Math.ceil(total / safeSize))
+    items: (data.items ?? []).map(mapProduct),
+    total: data.total ?? 0,
+    page: data.page ?? 1,
+    pageSize: data.pageSize ?? 12,
+    totalPages: data.totalPages ?? 1
   };
 }
 
 export async function getProductBySlug(slug) {
-  const db = requireSupabase();
-  const { data, error } = await db
-    .from('products')
-    .select(PRODUCT_SELECT)
-    .eq('slug', slug)
-    .eq('status', 'active')
-    .maybeSingle();
-  if (error) throw error;
-  return data ? mapProduct(data) : null;
+  const data = await apiGet('/api/catalog/product', { slug });
+  return data.product ? mapProduct(data.product) : null;
 }
 
 export async function getRelatedProducts(product, limit = 4) {
-  const db = requireSupabase();
+  if (!product) return [];
   const categorySlug = product?.category?.slug;
 
   if (categorySlug) {
-    const ids = await productIdsForCategory(categorySlug);
-    const filtered = ids.filter((id) => id !== product.id);
-    if (filtered.length) {
-      const { data, error } = await db
-        .from('products')
-        .select(PRODUCT_SELECT)
-        .eq('status', 'active')
-        .in('id', filtered)
-        .limit(limit);
-      if (!error && data?.length) return data.map(mapProduct);
-    }
+    const result = await getProducts({ categorySlug, pageSize: Math.min(12, limit + 1) });
+    const related = result.items.filter((item) => item.id !== product.id).slice(0, limit);
+    if (related.length) return related;
   }
 
-  const { data, error } = await db
-    .from('products')
-    .select(PRODUCT_SELECT)
-    .eq('status', 'active')
-    .neq('id', product.id)
-    .order('sales_count', { ascending: false })
-    .limit(limit);
-  if (error) throw error;
-  return (data ?? []).map(mapProduct);
+  const result = await getProducts({ sort: 'popular', pageSize: Math.min(12, limit + 1) });
+  return result.items.filter((item) => item.id !== product.id).slice(0, limit);
 }
 
-/**
- * Available-to-sell quantity. The view exposes only stock counts, never costs
- * or supplier data, and is used to keep the quantity selector honest.
- */
 export async function getProductStock(productId) {
-  if (!supabase || !productId) return null;
-  const { data, error } = await supabase
-    .from('product_stock')
-    .select('variant_id, available')
-    .eq('product_id', productId);
-  if (error) {
-    console.warn('[catalog] stock view unavailable:', error.message);
+  if (!productId) return null;
+  try {
+    const data = await apiGet('/api/catalog/stock', { productId });
+    return data.items ?? [];
+  } catch (error) {
+    console.warn('[catalog] stock unavailable:', error.message);
     return null;
   }
-  return data ?? [];
 }
 
 export async function getProductReviews() {
-  // Reserved for a future verified-purchase review module. Kept out of scope
-  // rather than shipping unverified customer reviews.
+  // Reserved for a future verified-purchase review module.
   return [];
 }

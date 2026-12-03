@@ -1,5 +1,4 @@
-import { adminApi } from '../api.js';
-import { supabase } from '/shared/js/supabase.js';
+import { adminApi, adminUploadImage } from '../api.js';
 import {
   escapeHtml,
   formatMoney,
@@ -135,20 +134,11 @@ export async function renderProducts(view) {
 }
 
 async function uploadImage(file, folder) {
-  if (!supabase) throw new Error('Supabase storage is not configured.');
   if (!file.type.startsWith('image/')) throw new Error('Choose an image file.');
   if (file.size > 8 * 1024 * 1024) throw new Error('Images must be 8MB or smaller.');
 
-  const safeName = file.name.toLowerCase().replace(/[^a-z0-9.-]+/g, '-').slice(-80);
-  const path = `${folder}/${crypto.randomUUID()}-${safeName}`;
-  const { error } = await supabase.storage.from('product-images').upload(path, file, {
-    cacheControl: '31536000',
-    contentType: file.type,
-    upsert: false
-  });
-  if (error) throw error;
-  const { data } = supabase.storage.from('product-images').getPublicUrl(path);
-  return data.publicUrl;
+  const result = await adminUploadImage(file, folder);
+  return result.url;
 }
 
 function imageRow(image = {}) {

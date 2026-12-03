@@ -4,8 +4,7 @@ import { renderProductGrid } from '/shared/js/components/product-card.js';
 import { cart } from '/shared/js/cart.js';
 import { formatMoney, percentOff } from '/shared/js/money.js';
 import { setMeta, productJsonLd, breadcrumbJsonLd, trackEvent } from '/shared/js/seo.js';
-import { isSupabaseConfigured } from '/shared/js/config.js';
-import { qs, escapeHtml, toast, icons } from '/shared/js/dom.js';
+import { qs, qsa, escapeHtml, toast, icons } from '/shared/js/dom.js';
 
 const STOCK_COPY = {
   in_stock: { label: 'In stock — ready to dispatch', dot: 'dot' },
@@ -263,11 +262,7 @@ async function init() {
     product = await getProductBySlug(slug);
   } catch (error) {
     console.error('[product]', error);
-    renderNotFound(
-      isSupabaseConfigured
-        ? 'This piece could not be loaded just now. Please try again in a moment.'
-        : 'The shop opens shortly. The full catalogue will appear here once it is connected.'
-    );
+    renderNotFound('This piece could not be loaded just now. Please try again in a moment.');
     return;
   }
 

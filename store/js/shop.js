@@ -2,7 +2,6 @@ import { initLayout } from '/shared/js/layout.js';
 import { getCategories, getCategoryCounts, getProducts } from '/shared/js/catalog.js';
 import { renderProductGrid } from '/shared/js/components/product-card.js';
 import { setMeta, breadcrumbJsonLd } from '/shared/js/seo.js';
-import { isSupabaseConfigured } from '/shared/js/config.js';
 import { qs, qsa, escapeHtml } from '/shared/js/dom.js';
 
 const PAGE_SIZE = 12;
@@ -232,21 +231,7 @@ async function load() {
     });
   } catch (error) {
     console.error('[shop]', error);
-    if (!isSupabaseConfigured) {
-      grid.innerHTML = `<div class="empty-state empty-state--editorial" style="grid-column:1/-1">
-        <span class="eyebrow eyebrow--plain">The collection</span>
-        <h2>The shop opens shortly.</h2>
-        <p>
-          Our first pieces are being prepared. In the meantime, you can read the
-          story behind the house or get in touch with a question.
-        </p>
-        <div class="empty-state__actions">
-          <a class="btn btn--outline" href="/about">Read our story</a>
-          <a class="btn btn--ghost" href="/contact">Get in touch</a>
-        </div>
-      </div>`;
-    } else {
-      grid.innerHTML = `<div class="empty-state empty-state--editorial" style="grid-column:1/-1">
+    grid.innerHTML = `<div class="empty-state empty-state--editorial" style="grid-column:1/-1">
         <span class="eyebrow eyebrow--plain">A brief pause</span>
         <h2>We could not load the collection.</h2>
         <p>This is usually temporary. Please try again in a moment.</p>
@@ -254,8 +239,7 @@ async function load() {
           <button class="btn btn--outline" type="button" id="retry">Try again</button>
         </div>
       </div>`;
-      qs('#retry')?.addEventListener('click', load);
-    }
+    qs('#retry')?.addEventListener('click', load);
     qs('#result-count').textContent = '';
     qs('#pagination').innerHTML = '';
   } finally {
@@ -278,16 +262,6 @@ async function init() {
 
   readParams();
   qs('#sort').value = state.sort;
-
-  // With no catalogue connected, hide the filter chrome so the page reads as a
-  // single considered notice rather than an empty shell.
-  if (!isSupabaseConfigured) {
-    qs('.shop-layout')?.classList.add('shop-layout--solo');
-    const filters = qs('#filters');
-    if (filters) filters.style.display = 'none';
-    const toolbar = qs('.shop-toolbar');
-    if (toolbar) toolbar.style.display = 'none';
-  }
 
   try {
     [categories, counts] = await Promise.all([getCategories(), getCategoryCounts()]);
