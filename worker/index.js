@@ -1832,7 +1832,14 @@ async function adminSuppliers(request, env, method, admin) {
     if (body.notes !== undefined) updates.notes = cleanText(body.notes, 1000) || null;
     if (body.credentials_ref !== undefined) {
       const ref = cleanText(body.credentials_ref, 80);
-      if (ref) assert(/^[A-Z0-9_]+$/.test(ref), 'Credentials reference must be an environment variable name.', 400, 'INVALID_SUPPLIER');
+      if (ref) {
+        assert(
+          /^[A-Z0-9_]+$/.test(ref),
+          'Enter the name of the Worker secret that holds the token (for example AW_DROPSHIP_API_TOKEN). Do not paste the token itself — it is stored as a Worker secret, not in this form.',
+          400,
+          'INVALID_SUPPLIER'
+        );
+      }
       updates.credentials_ref = ref || null;
     }
     const columns = Object.keys(updates);

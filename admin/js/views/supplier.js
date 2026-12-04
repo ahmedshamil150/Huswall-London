@@ -111,8 +111,10 @@ export async function renderSupplier(view) {
                       <label>Credentials reference</label>
                       <input class="input" name="credentials_ref" type="text"
                         value="${escapeHtml(account.credentials_ref || '')}"
-                        placeholder="AW_DROPSHIP_API_TOKEN">
-                      <span class="field__hint">Environment variable name only. The token itself is never stored here.</span>
+                        placeholder="AW_DROPSHIP_API_TOKEN"
+                        pattern="[A-Z0-9_]+"
+                        title="Uppercase letters, numbers and underscores only — for example AW_DROPSHIP_API_TOKEN">
+                      <span class="field__hint">Name only, e.g. <span class="mono">AW_DROPSHIP_API_TOKEN</span>. Never paste the token here — it is stored as a Worker secret.</span>
                     </div>
                     <div class="field">
                       <label>Notes</label>
