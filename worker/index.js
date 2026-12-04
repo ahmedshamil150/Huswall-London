@@ -1727,6 +1727,26 @@ async function supplierSync(env, account, createMissingProducts) {
   }
 }
 
+/**
+ * Scheduled stock refresh. Runs only when the AW Dropship account is active and
+ * a token is configured. Draft creation is deliberately manual: a cron job must
+ * never add products to the store on its own.
+ */
+async function runScheduledSupplierSync(env) {
+  const account = await env.DB.prepare(
+    "SELECT * FROM supplier_accounts WHERE connector = 'aw-dropship' AND is_active = 1 ORDER BY created_at LIMIT 1"
+  ).first();
+  if (!account || !supplierToken(env, account)) return;
+
+  try {
+    const response = await supplierSync(env, account, false);
+    const payload = await response.json();
+    console.log('[worker] scheduled supplier sync:', JSON.stringify(payload.result || {}));
+  } catch (error) {
+    console.error('[worker] scheduled supplier sync failed:', error?.message || error);
+  }
+}
+
 async function adminSuppliers(request, env, method, admin) {
   if (method === 'GET') {
     const accounts = await env.DB.prepare('SELECT * FROM supplier_accounts ORDER BY created_at').all();
@@ -2591,6 +2611,10 @@ async function handleMedia(request, env, url) {
    ========================================================================= */
 
 export default {
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(runScheduledSupplierSync(env));
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
 

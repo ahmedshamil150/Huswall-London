@@ -200,7 +200,22 @@ How the sync behaves:
 Re-running a sync is idempotent: existing supplier rows are updated, not
 duplicated.
 
-### 8.3 Orders
+### 8.3 Automatic stock refresh
+
+`wrangler.jsonc` defines a Cron Trigger at `17 3,15 * * *` (03:17 and 15:17
+UTC). The scheduled handler refreshes stock for active AW Dropship accounts that
+have a token. It never creates or publishes products — that remains a manual
+action so the catalogue cannot change behind your back.
+
+Automation requires **both**:
+
+- the supplier account is **Active** in Admin → Supplier;
+- `AW_DROPSHIP_API_TOKEN` is configured.
+
+If either is missing the scheduled run exits without touching data. Runs appear
+in the sync history like manual runs.
+
+### 8.4 Orders
 
 Order submission remains **manual**. AW does not publicly document the
 order-creation request body, so the store never guesses it. After a customer's

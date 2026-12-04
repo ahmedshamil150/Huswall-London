@@ -37,7 +37,7 @@ export async function renderSupplier(view) {
 
     <div class="notice">
       <strong>Catalogue sync is safe by default.</strong>
-      <p>Products are matched by SKU. Tick “Create missing store products” to add unmatched supplier SKUs as <strong>drafts</strong> — they are never published automatically. Stock and cost are refreshed for linked SKUs only, and every run is recorded in the history below.</p>
+      <p>Products are matched by SKU. Tick “Create missing store products” to add unmatched supplier SKUs as <strong>drafts</strong> — they are never published automatically. Stock and cost are refreshed for linked SKUs only, and every run is recorded in the history below. When this account is active and the token is set, stock refreshes automatically twice a day.</p>
     </div>
 
     ${

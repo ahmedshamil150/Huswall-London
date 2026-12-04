@@ -28,6 +28,12 @@
       "bucket_name": "huswall-media"
     }
   ],
+  // Refresh supplier stock twice a day (UTC). Runs only when the AW Dropship
+  // account is active and AW_DROPSHIP_API_TOKEN is configured. Draft product
+  // creation is never automatic — it stays a manual admin action.
+  "triggers": {
+    "crons": ["17 3,15 * * *"]
+  },
   "vars": {
     "ADMIN_EMAIL": "admin@hasswelllondon.co.uk"
   }
