@@ -183,8 +183,9 @@ verification, AW feed mapping and shipping/settings rules.
 - Inventory: per-variant stock, low-stock filter and manual adjustments with an
   audit trail.
 - Messages: contact enquiries with read/replied/archived states.
-- Supplier: account status, credential readiness and honest "not configured"
-  errors.
+- Supplier: AW Dropship catalogue import and stock sync. Matches products by
+  SKU, can create unmatched SKUs as drafts, and records every run. Orders are
+  still submitted manually after payment is verified.
 - Settings: store identity, delivery, payments, legal details and password
   change.
 
@@ -220,8 +221,9 @@ R2 binding: `MEDIA` → `huswall-media`.
 - Customer accounts are not enabled yet; guest checkout and private order links
   are the supported flow.
 - Transactional email is not connected, so order confirmation is on screen.
-- Automated AW Dropship submission is deliberately disabled until the
-  supplier's request schema is verified with real credentials.
+- AW Dropship catalogue and stock sync works once the API token is configured.
+  Order submission is deliberately manual until the supplier's request schema is
+  verified with real credentials.
 - The launch catalogue uses generated SVG artwork. Replace it with licensed
   product photography before launch.
 - Shipping defaults to free with no invented delivery estimate. Configure real

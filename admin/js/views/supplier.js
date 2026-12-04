@@ -35,6 +35,11 @@ export async function renderSupplier(view) {
       <p>AW Dropship publishes catalogue, stock and client endpoints, but does not publicly document the order-creation request body. Automated submission is disabled until it has been verified against your account. Place paid orders in the AW dashboard, then record the reference on the order. Unpaid orders are never sent.</p>
     </div>
 
+    <div class="notice">
+      <strong>Catalogue sync is safe by default.</strong>
+      <p>Products are matched by SKU. Tick “Create missing store products” to add unmatched supplier SKUs as <strong>drafts</strong> — they are never published automatically. Stock and cost are refreshed for linked SKUs only, and every run is recorded in the history below.</p>
+    </div>
+
     ${
       accounts.length
         ? accounts
@@ -70,7 +75,7 @@ export async function renderSupplier(view) {
                       <div class="stat__value" style="font-size:1.1rem">${
                         runtime.token_configured ? 'Configured' : 'Missing'
                       }</div>
-                      <div class="stat__meta">Set AW_DROPSHIP_API_TOKEN in Vercel</div>
+                      <div class="stat__meta">Add it as a Cloudflare Worker secret</div>
                     </div>
                     <div class="stat">
                       <div class="stat__label">Order submission</div>

@@ -9,6 +9,8 @@
  * Only /api/* and /media/* are routed here (see wrangler.jsonc).
  */
 
+import { extractRows, normaliseFeed } from '../integrations/suppliers/aw-dropship/mapper.js';
+
 const SESSION_COOKIE = 'hl_admin';
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
 const PBKDF2_ITERATIONS = 100000;
@@ -1447,6 +1449,284 @@ async function adminSettings(request, env, method) {
   throw new ApiError('Method not allowed.', 405, 'METHOD_NOT_ALLOWED');
 }
 
+/* =========================================================================
+   AW Dropship supplier sync
+   ========================================================================= */
+
+const AW_DEFAULT_BASE = 'https://api.aiku.io';
+const AW_FEED_PATH = '/dropshipping/my-products-data-feed-json';
+const AW_PRODUCTS_PATH = '/dropshipping/products/my-products';
+const AW_SYNC_CHUNK = 40;
+
+function supplierCredentialsRef(account) {
+  const ref = String(account?.credentials_ref || '').trim();
+  return /^[A-Z0-9_]+$/.test(ref) ? ref : 'AW_DROPSHIP_API_TOKEN';
+}
+
+function supplierToken(env, account) {
+  const value = env?.[supplierCredentialsRef(account)];
+  return value ? String(value) : '';
+}
+
+function supplierBaseUrl(env, account) {
+  return String(env.AW_DROPSHIP_BASE_URL || account?.api_base_url || AW_DEFAULT_BASE).replace(/\/+$/, '');
+}
+
+async function awRequest(env, account, path, query = null) {
+  const token = supplierToken(env, account);
+  if (!token) {
+    throw new ApiError(
+      'The AW Dropship API token is not configured. Add it as a Worker secret, then try again.',
+      503,
+      'SUPPLIER_NOT_CONFIGURED'
+    );
+  }
+
+  const url = new URL(`${supplierBaseUrl(env, account)}${path}`);
+  if (query) {
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, String(value));
+    }
+  }
+
+  let response;
+  try {
+    response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: 'application/json'
+      },
+      signal: AbortSignal.timeout(20000)
+    });
+  } catch {
+    throw new ApiError(
+      'The supplier API could not be reached. Check the base URL and try again.',
+      504,
+      'SUPPLIER_NETWORK_ERROR'
+    );
+  }
+
+  const text = await response.text();
+  let payload = null;
+  if (text) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = null;
+    }
+  }
+
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
+      throw new ApiError(
+        'The supplier rejected the API token. Check that the token is current and has catalogue access.',
+        502,
+        'SUPPLIER_UNAUTHORISED'
+      );
+    }
+    const providerMessage =
+      payload?.message || payload?.error?.message || payload?.error || `Supplier responded ${response.status}.`;
+    throw new ApiError(
+      `The supplier request failed: ${String(providerMessage).slice(0, 200)}`,
+      502,
+      'SUPPLIER_REQUEST_FAILED'
+    );
+  }
+
+  return payload;
+}
+
+async function fetchSupplierCatalogue(env, account) {
+  let payload = null;
+  try {
+    payload = await awRequest(env, account, AW_FEED_PATH);
+  } catch (error) {
+    if (error.code === 'SUPPLIER_NOT_CONFIGURED' || error.code === 'SUPPLIER_UNAUTHORISED') throw error;
+    // The JSON feed is the documented path; the paginated list is the fallback.
+    payload = null;
+  }
+
+  const fromFeed = normaliseFeed(payload);
+  if (fromFeed.length) return fromFeed;
+
+  const rows = [];
+  for (let page = 1; page <= 50; page += 1) {
+    const result = await awRequest(env, account, AW_PRODUCTS_PATH, { page, per_page: 100 });
+    const pageRows = extractRows(result);
+    rows.push(...pageRows);
+    if (pageRows.length < 100) break;
+  }
+  return normaliseFeed({ data: rows });
+}
+
+function supplierSlugify(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+}
+
+function supplierShortHash(value) {
+  let hash = 2166136261;
+  const text = String(value);
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+async function supplierSync(env, account, createMissingProducts) {
+  const logId = randomId();
+  await env.DB.prepare(
+    "INSERT INTO supplier_sync_logs (id, supplier_id, job_type, status) VALUES (?, ?, 'catalogue_sync', 'running')"
+  )
+    .bind(logId, account.id)
+    .run();
+
+  let seen = 0;
+  let updated = 0;
+  let created = 0;
+  const failed = 0;
+  let linked = 0;
+
+  try {
+    const products = await fetchSupplierCatalogue(env, account);
+    seen = products.length;
+
+    const [productRows, variantRows] = await Promise.all([
+      env.DB.prepare('SELECT id, sku FROM products').all(),
+      env.DB.prepare('SELECT id, product_id, sku FROM product_variants').all()
+    ]);
+
+    const productBySku = new Map(productRows.results.map((row) => [String(row.sku).toLowerCase(), row.id]));
+    const variantBySku = new Map(
+      variantRows.results.map((row) => [
+        String(row.sku).toLowerCase(),
+        { product_id: row.product_id, variant_id: row.id }
+      ])
+    );
+    const productsWithVariants = new Set(variantRows.results.map((row) => row.product_id));
+
+    const statements = [];
+    const touched = new Set();
+    const syncedAt = nowIso();
+
+    for (const item of products) {
+      const key = item.supplierSku.toLowerCase();
+      let link = null;
+      if (productBySku.has(key)) link = { product_id: productBySku.get(key), variant_id: null };
+      else if (variantBySku.has(key)) link = variantBySku.get(key);
+
+      if (!link && createMissingProducts) {
+        const productId = randomId();
+        const slug = `${supplierSlugify(item.name) || 'supplier-product'}-${supplierShortHash(item.supplierSku)}`;
+        const price = item.rrpMinor ?? item.priceMinor ?? 0;
+        statements.push(
+          env.DB.prepare(
+            `INSERT INTO products (id, sku, slug, name, brand, price_minor, currency, status, availability, meta_title)
+             VALUES (?, ?, ?, ?, 'Hasswell London', ?, 'GBP', 'draft', 'out_of_stock', ?)`
+          ).bind(productId, item.supplierSku, slug, item.name, price, `${item.name} | Hasswell London`)
+        );
+        statements.push(
+          env.DB.prepare('INSERT INTO inventory (id, product_id, variant_id) VALUES (?, ?, NULL)').bind(
+            randomId(),
+            productId
+          )
+        );
+        productBySku.set(key, productId);
+        link = { product_id: productId, variant_id: null };
+        created += 1;
+      }
+
+      statements.push(
+        env.DB.prepare(
+          `INSERT INTO supplier_products
+             (id, supplier_id, product_id, supplier_sku, supplier_price_minor, supplier_stock,
+              supplier_availability, last_synced_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (supplier_id, supplier_sku) DO UPDATE SET
+             product_id = excluded.product_id,
+             supplier_price_minor = excluded.supplier_price_minor,
+             supplier_stock = excluded.supplier_stock,
+             supplier_availability = excluded.supplier_availability,
+             last_synced_at = excluded.last_synced_at`
+        ).bind(
+          randomId(),
+          account.id,
+          link?.product_id || null,
+          item.supplierSku,
+          item.priceMinor,
+          item.stock,
+          item.availability,
+          syncedAt
+        )
+      );
+      updated += 1;
+
+      if (link) {
+        linked += 1;
+        // A product-level SKU match on a product that has variants cannot be
+        // mapped to one variant, so its stock is recorded but not applied.
+        const canApplyStock =
+          item.stock !== null && !(link.variant_id === null && productsWithVariants.has(link.product_id));
+
+        if (canApplyStock) {
+          statements.push(
+            env.DB.prepare('INSERT OR IGNORE INTO inventory (id, product_id, variant_id) VALUES (?, ?, ?)').bind(
+              randomId(),
+              link.product_id,
+              link.variant_id || null
+            )
+          );
+          statements.push(
+            env.DB.prepare(
+              `UPDATE inventory
+                  SET supplier_stock = ?, stock_on_hand = MAX(?, stock_reserved),
+                      last_synced_at = ?, updated_at = ?
+                WHERE product_id = ? AND COALESCE(variant_id, '') = ?`
+            ).bind(item.stock, item.stock, syncedAt, syncedAt, link.product_id, link.variant_id || '')
+          );
+        }
+        touched.add(link.product_id);
+      }
+    }
+
+    for (let offset = 0; offset < statements.length; offset += AW_SYNC_CHUNK) {
+      await env.DB.batch(statements.slice(offset, offset + AW_SYNC_CHUNK));
+    }
+
+    for (const productId of touched) {
+      try {
+        await refreshAvailability(env, productId);
+      } catch (error) {
+        console.error('[worker] supplier availability refresh failed:', error);
+      }
+    }
+
+    await env.DB.prepare(
+      `UPDATE supplier_sync_logs
+          SET status = ?, records_processed = ?, records_failed = ?, finished_at = ?
+        WHERE id = ?`
+    )
+      .bind(failed ? 'partial' : 'success', updated, failed, nowIso(), logId)
+      .run();
+
+    return ok({ result: { productsSeen: seen, productsUpdated: updated, created, linked, failed } });
+  } catch (error) {
+    await env.DB.prepare(
+      `UPDATE supplier_sync_logs
+          SET status = 'failed', records_processed = ?, records_failed = ?, error_message = ?, finished_at = ?
+        WHERE id = ?`
+    )
+      .bind(updated, Math.max(failed, 1), String(error?.message || error).slice(0, 500), nowIso(), logId)
+      .run();
+    throw error;
+  }
+}
+
 async function adminSuppliers(request, env, method, admin) {
   if (method === 'GET') {
     const accounts = await env.DB.prepare('SELECT * FROM supplier_accounts ORDER BY created_at').all();
@@ -1461,8 +1741,9 @@ async function adminSuppliers(request, env, method, admin) {
         capabilities: parseJson(account.capabilities, {}),
         counts: bySupplier.get(account.id) || { products: 0, linked: 0 },
         runtime: {
-          token_configured: Boolean(env.AW_DROPSHIP_API_TOKEN),
-          base_url: env.AW_DROPSHIP_BASE_URL || account.api_base_url,
+          token_configured: Boolean(supplierToken(env, account)),
+          credentials_ref: supplierCredentialsRef(account),
+          base_url: supplierBaseUrl(env, account),
           order_submission_enabled: false,
           order_submission_verified: false,
           manual_submission_required: true
@@ -1513,12 +1794,13 @@ async function adminSuppliers(request, env, method, admin) {
     return ok({ updated: true });
   }
 
-  if (action === 'test' || action === 'sync') {
-    throw new ApiError(
-      'AW Dropship credentials are not configured. Add AW_DROPSHIP_API_TOKEN as a Worker secret before testing or syncing.',
-      503,
-      'SUPPLIER_NOT_CONFIGURED'
-    );
+  if (action === 'test') {
+    const products = await fetchSupplierCatalogue(env, account);
+    return ok({ products_found: products.length, base_url: supplierBaseUrl(env, account) });
+  }
+
+  if (action === 'sync') {
+    return supplierSync(env, account, asBool(body.create_missing_products));
   }
 
   throw new ApiError('That supplier action is not supported.', 400, 'INVALID_ACTION');

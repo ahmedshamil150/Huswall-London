@@ -152,7 +152,68 @@ Replace it with licensed photography before launch.
 
 ---
 
-## 8. Health and smoke checks
+## 8. Supplier catalogue sync (AW Dropship)
+
+The **Admin → Supplier** page imports your AW Dropship catalogue into D1 and
+refreshes stock for products that share a SKU. It never publishes products
+automatically and never submits orders.
+
+### 8.1 Configure the credentials
+
+Use the API token from your AW Dropship account (aiku.io). Store it as a Worker
+secret — never in the database, the repo or a `VITE_` variable:
+
+```bash
+npx wrangler secret put AW_DROPSHIP_API_TOKEN
+# Optional: override the API origin (defaults to https://api.aiku.io)
+npx wrangler secret put AW_DROPSHIP_BASE_URL
+```
+
+Redeploy after adding secrets so the running Worker picks them up.
+
+### 8.2 Run a sync
+
+1. Open **Admin → Supplier**.
+2. Confirm **API token → Configured**. If it says *Missing*, the secret name is
+   wrong or the Worker has not been redeployed.
+3. Click **Test connection**. A success message reports how many feed products
+   the token can see. This validates the token before any data is written.
+4. Optionally tick **Create missing store products on sync**.
+5. Click **Sync catalogue & stock**.
+
+How the sync behaves:
+
+- Every supplier row is upserted into `supplier_products` and linked to a store
+  product by **SKU** (product SKU first, then variant SKU).
+- With *Create missing* ticked, unmatched SKUs become **draft** products with a
+  generated slug, the supplier RRP/price and zero stock. Edit the copy, imagery
+  and price, then publish when ready.
+- For linked SKUs, `supplier_stock` and on-hand stock are refreshed, then
+  product/variant availability is recalculated. A product-level SKU that belongs
+  to a product with variants records stock but is not applied, because it cannot
+  be mapped to a single variant.
+- A product that has been sold through the store has its reserved stock
+  preserved; the sync never sets on-hand below reserved.
+- Each run writes a row to `supplier_sync_logs` (status, processed, failed,
+  error). Failures are recorded and surfaced in the admin UI.
+
+Re-running a sync is idempotent: existing supplier rows are updated, not
+duplicated.
+
+### 8.3 Orders
+
+Order submission remains **manual**. AW does not publicly document the
+order-creation request body, so the store never guesses it. After a customer's
+payment is verified in **Admin → Orders**, place the order in the AW dashboard
+and record the supplier reference on the order. Paid orders only; unpaid orders
+are never sent anywhere.
+
+If your supplier is not AW Dropship, the connector needs their API documentation
+(feed endpoint, auth scheme, SKU and stock fields) before it can be implemented.
+
+---
+
+## 9. Health and smoke checks
 
 ```bash
 curl https://YOUR_DOMAIN/api/health
@@ -185,7 +246,7 @@ Manual-order checks (only after real bank details are entered):
 
 ---
 
-## 9. Backups and maintenance
+## 10. Backups and maintenance
 
 Export D1:
 
@@ -211,7 +272,7 @@ Operational notes:
 
 ---
 
-## 10. Custom domain
+## 11. Custom domain
 
 Add the domain in the Cloudflare dashboard under **Workers & Pages →
 huswall-london → Settings → Domains & Routes**, then point DNS at the Worker.
