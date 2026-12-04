@@ -160,8 +160,24 @@ automatically and never submits orders.
 
 ### 8.1 Configure the credentials
 
-Use the API token from your AW Dropship account (aiku.io). Store it as a Worker
-secret — never in the database, the repo or a `VITE_` variable:
+The token is generated inside your AW Dropship account (aw-dropship.com /
+aiku.io), one per Manual/API channel:
+
+1. Sign in at <https://www.aw-dropship.com/app/login>.
+2. If you do not already have a **Manual/API** channel for this store, open
+   **Channels → Add Sales Channel → Manual/API → Create** and name it (for
+   example *Hasswell London*).
+3. Add the products you want to sell to that channel's **My Products** list.
+   The API only returns products added there, so an empty list gives an empty
+   sync.
+4. Open the channel's **API → API tokens** tab and press **Generate API token**.
+5. Tick **Read only (cannot create, change or submit orders)** — the sync only
+   reads catalogue and stock, so it never needs write access.
+6. Press **Click to Generate**, then copy the token immediately. It is shown
+   only once; if it is lost, generate a new one and delete the old one.
+
+Store it as a Worker secret — never in the database, the repo or a `VITE_`
+variable:
 
 ```bash
 npx wrangler secret put AW_DROPSHIP_API_TOKEN
