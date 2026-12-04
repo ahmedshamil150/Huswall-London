@@ -1597,11 +1597,11 @@ async function supplierSync(env, account, createMissingProducts) {
     seen = products.length;
 
     const [productRows, variantRows] = await Promise.all([
-      env.DB.prepare('SELECT id, sku FROM products').all(),
+      env.DB.prepare('SELECT id, sku, status, price_minor FROM products').all(),
       env.DB.prepare('SELECT id, product_id, sku FROM product_variants').all()
     ]);
 
-    const productBySku = new Map(productRows.results.map((row) => [String(row.sku).toLowerCase(), row.id]));
+    const productBySku = new Map(productRows.results.map((row) => [String(row.sku).toLowerCase(), row]));
     const variantBySku = new Map(
       variantRows.results.map((row) => [
         String(row.sku).toLowerCase(),
@@ -1617,8 +1617,12 @@ async function supplierSync(env, account, createMissingProducts) {
     for (const item of products) {
       const key = item.supplierSku.toLowerCase();
       let link = null;
-      if (productBySku.has(key)) link = { product_id: productBySku.get(key), variant_id: null };
-      else if (variantBySku.has(key)) link = variantBySku.get(key);
+      if (productBySku.has(key)) {
+        const product = productBySku.get(key);
+        link = { product_id: product.id, variant_id: null, product };
+      } else if (variantBySku.has(key)) {
+        link = variantBySku.get(key);
+      }
 
       if (!link && createMissingProducts) {
         const productId = randomId();
@@ -1627,8 +1631,16 @@ async function supplierSync(env, account, createMissingProducts) {
         statements.push(
           env.DB.prepare(
             `INSERT INTO products (id, sku, slug, name, brand, price_minor, currency, status, availability, meta_title)
-             VALUES (?, ?, ?, ?, 'Hasswell London', ?, 'GBP', 'draft', 'out_of_stock', ?)`
-          ).bind(productId, item.supplierSku, slug, item.name, price, `${item.name} | Hasswell London`)
+             VALUES (?, ?, ?, ?, 'Hasswell London', ?, 'GBP', 'draft', ?, ?)`
+          ).bind(
+            productId,
+            item.supplierSku,
+            slug,
+            item.name,
+            price,
+            item.availability || 'out_of_stock',
+            `${item.name} | Hasswell London`
+          )
         );
         statements.push(
           env.DB.prepare('INSERT INTO inventory (id, product_id, variant_id) VALUES (?, ?, NULL)').bind(
@@ -1636,7 +1648,7 @@ async function supplierSync(env, account, createMissingProducts) {
             productId
           )
         );
-        productBySku.set(key, productId);
+        productBySku.set(key, { id: productId, status: 'draft', price_minor: price });
         link = { product_id: productId, variant_id: null };
         created += 1;
       }
@@ -1668,6 +1680,25 @@ async function supplierSync(env, account, createMissingProducts) {
 
       if (link) {
         linked += 1;
+
+        // Drafts created by an earlier sync may still carry the supplier cost
+        // because the RRP was not parsed yet. Replace it only when the draft
+        // still has exactly that cost, so an admin-set price is never lost.
+        if (
+          link.product &&
+          item.rrpMinor !== null &&
+          link.product.status === 'draft' &&
+          Number(link.product.price_minor) === Number(item.priceMinor ?? 0)
+        ) {
+          statements.push(
+            env.DB.prepare('UPDATE products SET price_minor = ?, updated_at = ? WHERE id = ?').bind(
+              item.rrpMinor,
+              syncedAt,
+              link.product.id
+            )
+          );
+        }
+
         // A product-level SKU match on a product that has variants cannot be
         // mapped to one variant, so its stock is recorded but not applied.
         const canApplyStock =
@@ -1689,8 +1720,8 @@ async function supplierSync(env, account, createMissingProducts) {
                 WHERE product_id = ? AND COALESCE(variant_id, '') = ?`
             ).bind(item.stock, item.stock, syncedAt, syncedAt, link.product_id, link.variant_id || '')
           );
+          touched.add(link.product_id);
         }
-        touched.add(link.product_id);
       }
     }
 

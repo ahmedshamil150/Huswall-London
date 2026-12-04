@@ -16,6 +16,23 @@ export function extractRows(payload) {
   if (!payload) return [];
   if (Array.isArray(payload)) return payload;
 
+  // The AW data feed returns { schema: [{ field_code }], data: [[...], ...] }
+  // where each row is a positional array. Zip the two so the rest of the
+  // mapper can work with named fields.
+  if (Array.isArray(payload.schema) && Array.isArray(payload.data)) {
+    const codes = payload.schema.map((field) => field?.field_code).filter(Boolean);
+    if (codes.length) {
+      return payload.data.map((row) => {
+        if (!Array.isArray(row)) return row;
+        const object = {};
+        for (let index = 0; index < codes.length; index += 1) {
+          object[codes[index]] = row[index] ?? null;
+        }
+        return object;
+      });
+    }
+  }
+
   for (const key of LIST_KEYS) {
     if (Array.isArray(payload[key])) return payload[key];
   }
@@ -56,22 +73,85 @@ export function parseMajorUnits(value) {
   return Number.isFinite(number) ? Math.max(0, Math.round(number * 100)) : null;
 }
 
-function parsePriceMinor(row, minorKeys, majorKeys) {
-  const explicitMinor = first(row, minorKeys);
-  if (explicitMinor !== undefined) return toInteger(explicitMinor);
-  const major = first(row, majorKeys);
-  return parseMajorUnits(major);
-}
-
 function normaliseAvailability(value, stock) {
   if (typeof value === 'string' && value.trim()) {
     const text = value.trim().toLowerCase();
-    if (/(out|unavailable|sold|0)/.test(text)) return 'out_of_stock';
-    if (/(pre|back)/.test(text)) return 'preorder';
-    if (/(low|few)/.test(text)) return 'low_stock';
-    if (/(in|available|stock)/.test(text)) return 'in_stock';
+    // AW exposes stock as a level: Normal, Low, VeryLow, OutofStock,
+    // Discontinuing or Discontinued (see the AW CSV/API field list).
+    if (/(out\s*of\s*stock|outofstock|unavailable|sold\s*out|discontinu|not\s*for\s*sale|^no$|^0$)/.test(text)) {
+      return 'out_of_stock';
+    }
+    if (/(pre[\s-]?order|back[\s-]?order)/.test(text)) return 'preorder';
+    if (/(very\s*low|low|few)/.test(text)) return 'low_stock';
+    if (/(in\s*stock|instock|available|normal|active|^yes$)/.test(text)) return 'in_stock';
   }
   if (typeof stock === 'number') return stock > 0 ? 'in_stock' : 'out_of_stock';
+  return null;
+}
+
+function unitsPerOuter(row) {
+  const value = Number(first(row, ['units_per_outer', 'unitsPerOuter']));
+  return Number.isFinite(value) && value > 0 ? value : 1;
+}
+
+/**
+ * AW prices the "outer" (the pack you order) in product_price and the single
+ * unit in product_unit_price. The store sells units, so prefer the unit price
+ * and derive it from the outer price when only that is present.
+ */
+function parseUnitPriceMinor(row) {
+  const explicitMinor = first(row, [
+    'price_minor',
+    'priceMinor',
+    'trade_price_minor',
+    'tradePriceMinor',
+    'cost_minor'
+  ]);
+  if (explicitMinor !== undefined) return toInteger(explicitMinor);
+
+  const unit = first(row, [
+    'product_unit_price',
+    'productUnitPrice',
+    'unit_price',
+    'unitPrice',
+    'trade_price',
+    'tradePrice',
+    'price',
+    'cost',
+    'wholesale_price',
+    'wholesalePrice'
+  ]);
+  if (unit !== undefined) return parseMajorUnits(unit);
+
+  const outer = first(row, ['product_price', 'productPrice']);
+  if (outer !== undefined) {
+    const minor = parseMajorUnits(outer);
+    return minor === null ? null : Math.max(0, Math.round(minor / unitsPerOuter(row)));
+  }
+  return null;
+}
+
+function parseUnitRrpMinor(row) {
+  const explicitMinor = first(row, ['rrp_minor', 'rrpMinor', 'retail_price_minor', 'retailPriceMinor']);
+  if (explicitMinor !== undefined) return toInteger(explicitMinor);
+
+  const unit = first(row, [
+    'product_unit_rrp',
+    'productUnitRrp',
+    'unit_rrp',
+    'unitRrp',
+    'rrp',
+    'retail_price',
+    'retailPrice',
+    'recommended_retail_price'
+  ]);
+  if (unit !== undefined) return parseMajorUnits(unit);
+
+  const outer = first(row, ['product_rrp', 'productRrp']);
+  if (outer !== undefined) {
+    const minor = parseMajorUnits(outer);
+    return minor === null ? null : Math.max(0, Math.round(minor / unitsPerOuter(row)));
+  }
   return null;
 }
 
@@ -83,7 +163,19 @@ export function normaliseProductRow(row) {
   ).trim();
   if (!sku) return null;
 
-  const name = String(first(row, ['name', 'title', 'product_name', 'productName', 'description']) ?? sku).trim();
+  const name = String(
+    first(row, [
+      'name',
+      'title',
+      'product_name',
+      'productName',
+      // AW's Unit Name is the product name.
+      'product_unit_name',
+      'productUnitName',
+      'family',
+      'description'
+    ]) ?? sku
+  ).trim();
   const stock = toInteger(
     first(row, [
       'stock',
@@ -91,6 +183,10 @@ export function normaliseProductRow(row) {
       'stockLevel',
       'stock_quantity',
       'stockQuantity',
+      'product_stock',
+      'productStock',
+      'quantity_left',
+      'quantityLeft',
       'quantity',
       'qty',
       'available',
@@ -98,7 +194,19 @@ export function normaliseProductRow(row) {
       'availableQuantity'
     ])
   );
-  const availabilityText = first(row, ['availability', 'stock_status', 'stockStatus', 'status', 'in_stock', 'inStock']);
+  const availabilityText = first(row, [
+    'availability',
+    'stock_status',
+    'stockStatus',
+    // Prefer the live stock level over the product lifecycle status.
+    'product_stock',
+    'productStock',
+    'product_status',
+    'productStatus',
+    'status',
+    'in_stock',
+    'inStock'
+  ]);
 
   return {
     supplierSku: sku,
@@ -106,16 +214,8 @@ export function normaliseProductRow(row) {
       ? String(first(row, ['supplier_product_id', 'supplierProductId', 'product_id', 'productId', 'id']))
       : null,
     name: name.slice(0, 300),
-    priceMinor: parsePriceMinor(
-      row,
-      ['price_minor', 'priceMinor', 'trade_price_minor', 'tradePriceMinor', 'cost_minor'],
-      ['trade_price', 'tradePrice', 'price', 'cost', 'wholesale_price', 'wholesalePrice']
-    ),
-    rrpMinor: parsePriceMinor(
-      row,
-      ['rrp_minor', 'rrpMinor', 'retail_price_minor', 'retailPriceMinor'],
-      ['rrp', 'retail_price', 'retailPrice', 'recommended_retail_price']
-    ),
+    priceMinor: parseUnitPriceMinor(row),
+    rrpMinor: parseUnitRrpMinor(row),
     stock,
     availability: normaliseAvailability(availabilityText, stock),
     raw: row
