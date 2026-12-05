@@ -37,7 +37,7 @@ export async function renderSupplier(view) {
 
     <div class="notice">
       <strong>Catalogue sync is safe by default.</strong>
-      <p>Products are matched by SKU. Tick “Create missing store products” to add unmatched supplier SKUs as <strong>drafts</strong> — they are never published automatically. Stock and cost are refreshed for linked SKUs only, and every run is recorded in the history below. When this account is active and the token is set, stock refreshes automatically twice a day.</p>
+      <p>Products are matched by SKU. Tick “Create missing store products” to add unmatched supplier SKUs as <strong>drafts</strong> — they are never published automatically. The supplier photo is copied into your own R2 storage for products that have no image yet; existing images are never replaced. Stock and cost are refreshed for linked SKUs only, and every run is recorded in the history below. When this account is active and the token is set, stock refreshes automatically twice a day.</p>
     </div>
 
     ${
@@ -248,10 +248,11 @@ export async function renderSupplier(view) {
           }
         });
         const summary = result.result ?? {};
+        const imagesImported = Number(summary.imagesImported ?? summary.images_imported ?? 0);
         flash(
           `Sync finished. ${Number(summary.productsSeen ?? summary.products_seen ?? 0)} products seen, ${
             Number(summary.productsUpdated ?? summary.products_updated ?? 0)
-          } updated.`
+          } updated${imagesImported ? `, ${imagesImported} image${imagesImported === 1 ? '' : 's'} imported` : ''}.`
         );
         await renderSupplier(view);
       } catch (error) {

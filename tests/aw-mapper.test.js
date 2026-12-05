@@ -122,6 +122,26 @@ test('AW stock levels map to storefront availability', () => {
   );
 });
 
+test('supplier image variants resolve to one absolute URL', () => {
+  const row = normaliseProductRow({
+    product_code: 'AW-300',
+    product_unit_name: 'Image Test',
+    images: {
+      png: 'https://media.aiku.io/example.png',
+      webp_2x: 'https://media.aiku.io/example-2x.webp'
+    }
+  });
+  assert.deepEqual(row.images, ['https://media.aiku.io/example-2x.webp']);
+});
+
+test('comma separated image links are split and trimmed', () => {
+  const row = normaliseProductRow({
+    product_code: 'AW-301',
+    image_url: 'https://media.aiku.io/one.jpg, https://media.aiku.io/two.jpg'
+  });
+  assert.deepEqual(row.images, ['https://media.aiku.io/one.jpg', 'https://media.aiku.io/two.jpg']);
+});
+
 test('order statuses map onto the supplier enum', () => {
   assert.equal(mapOrderStatus('Dispatched'), 'dispatched');
   assert.equal(mapOrderStatus('delivered'), 'delivered');

@@ -73,6 +73,43 @@ export function parseMajorUnits(value) {
   return Number.isFinite(number) ? Math.max(0, Math.round(number * 100)) : null;
 }
 
+const IMAGE_VARIANT_KEYS = [
+  'webp_2x',
+  'png_2x',
+  'original_2x',
+  'avif_2x',
+  'webp',
+  'png',
+  'original',
+  'avif',
+  'jpg',
+  'jpeg'
+];
+
+/**
+ * AW exposes one image as an object of size/format variants, or as a
+ * comma-separated string of links. Return absolute URLs in preference order.
+ */
+function collectImageUrls(value) {
+  if (!value) return [];
+  if (typeof value === 'string') {
+    return value
+      .split(',')
+      .map((part) => part.trim())
+      .filter((part) => /^https?:\/\//i.test(part));
+  }
+  if (Array.isArray(value)) return value.flatMap((entry) => collectImageUrls(entry));
+  if (typeof value === 'object') {
+    for (const key of IMAGE_VARIANT_KEYS) {
+      if (typeof value[key] === 'string' && value[key].trim()) return [value[key].trim()];
+    }
+    for (const entry of Object.values(value)) {
+      if (typeof entry === 'string' && /^https?:\/\//i.test(entry)) return [entry];
+    }
+  }
+  return [];
+}
+
 function normaliseAvailability(value, stock) {
   if (typeof value === 'string' && value.trim()) {
     const text = value.trim().toLowerCase();
@@ -218,6 +255,7 @@ export function normaliseProductRow(row) {
     rrpMinor: parseUnitRrpMinor(row),
     stock,
     availability: normaliseAvailability(availabilityText, stock),
+    images: collectImageUrls(first(row, ['images', 'image', 'image_url', 'imageUrl', 'image_urls'])),
     raw: row
   };
 }

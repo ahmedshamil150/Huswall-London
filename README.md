@@ -184,9 +184,10 @@ verification, AW feed mapping and shipping/settings rules.
   audit trail.
 - Messages: contact enquiries with read/replied/archived states.
 - Supplier: AW Dropship catalogue import and stock sync. Matches products by
-  SKU, can create unmatched SKUs as drafts, records every run, and refreshes
-  stock twice a day when the account is active. Orders are still submitted
-  manually after payment is verified.
+  SKU, can create unmatched SKUs as drafts, copies the supplier photo into R2 for
+  products without an image, records every run, and refreshes stock twice a day
+  when the account is active. Orders are still submitted manually after payment
+  is verified.
 - Settings: store identity, delivery, payments, legal details and password
   change.
 

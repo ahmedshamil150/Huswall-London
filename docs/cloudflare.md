@@ -202,8 +202,12 @@ How the sync behaves:
 - Every supplier row is upserted into `supplier_products` and linked to a store
   product by **SKU** (product SKU first, then variant SKU).
 - With *Create missing* ticked, unmatched SKUs become **draft** products with a
-  generated slug, the supplier RRP/price and zero stock. Edit the copy, imagery
-  and price, then publish when ready.
+  generated slug, the supplier RRP/price and the supplier's availability. When
+  the feed includes a photo it is downloaded into the `huswall-media` R2 bucket
+  and attached to the product, so drafts are closer to publish-ready. Edit the
+  copy and price, then publish when ready.
+- Images are only imported for products that have **no image yet**. An image you
+  upload in the admin panel is never replaced by the supplier's.
 - For linked SKUs, `supplier_stock` and on-hand stock are refreshed, then
   product/variant availability is recalculated. A product-level SKU that belongs
   to a product with variants records stock but is not applied, because it cannot

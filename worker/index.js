@@ -1578,6 +1578,54 @@ function supplierShortHash(value) {
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
+const MAX_SUPPLIER_IMAGES_PER_SYNC = 20;
+const MAX_SUPPLIER_IMAGES_PER_PRODUCT = 4;
+const MAX_SUPPLIER_IMAGE_BYTES = 8 * 1024 * 1024;
+
+function imageExtension(url, contentType) {
+  const match = String(url)
+    .toLowerCase()
+    .match(/\.(jpe?g|png|webp|avif|gif)(?:\?|#|$)/);
+  if (match) return match[1] === 'jpeg' ? 'jpg' : match[1];
+  if (contentType.includes('png')) return 'png';
+  if (contentType.includes('webp')) return 'webp';
+  if (contentType.includes('avif')) return 'avif';
+  if (contentType.includes('gif')) return 'gif';
+  return 'jpg';
+}
+
+/**
+ * Copies a supplier photo into the R2 bucket and returns the public URL.
+ * Nothing is hotlinked from the supplier, so images keep working even if the
+ * supplier changes its media URLs.
+ */
+async function importSupplierImage(env, productId, alt, sourceUrl) {
+  if (!env.MEDIA) throw new Error('Image storage is not configured.');
+
+  const response = await fetch(sourceUrl, {
+    headers: { accept: 'image/*' },
+    signal: AbortSignal.timeout(15000)
+  });
+  if (!response.ok) throw new Error(`image request failed (${response.status})`);
+
+  const contentType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  if (!contentType.startsWith('image/')) throw new Error('supplier did not return an image');
+
+  const bytes = await response.arrayBuffer();
+  if (!bytes.byteLength || bytes.byteLength > MAX_SUPPLIER_IMAGE_BYTES) {
+    throw new Error('image size is outside the allowed range');
+  }
+
+  const extension = imageExtension(sourceUrl, contentType);
+  const key = `products/${productId}/${supplierShortHash(sourceUrl)}.${extension}`;
+  await env.MEDIA.put(key, bytes, {
+    httpMetadata: { contentType, cacheControl: 'public, max-age=31536000, immutable' },
+    customMetadata: { source: 'aw-dropship', sourceUrl }
+  });
+
+  return `/media/${key}`;
+}
+
 async function supplierSync(env, account, createMissingProducts) {
   const logId = randomId();
   await env.DB.prepare(
@@ -1591,14 +1639,16 @@ async function supplierSync(env, account, createMissingProducts) {
   let created = 0;
   const failed = 0;
   let linked = 0;
+  let imagesImported = 0;
 
   try {
     const products = await fetchSupplierCatalogue(env, account);
     seen = products.length;
 
-    const [productRows, variantRows] = await Promise.all([
+    const [productRows, variantRows, imageRows] = await Promise.all([
       env.DB.prepare('SELECT id, sku, status, price_minor FROM products').all(),
-      env.DB.prepare('SELECT id, product_id, sku FROM product_variants').all()
+      env.DB.prepare('SELECT id, product_id, sku FROM product_variants').all(),
+      env.DB.prepare('SELECT product_id, COUNT(*) AS image_count FROM product_images GROUP BY product_id').all()
     ]);
 
     const productBySku = new Map(productRows.results.map((row) => [String(row.sku).toLowerCase(), row]));
@@ -1609,6 +1659,9 @@ async function supplierSync(env, account, createMissingProducts) {
       ])
     );
     const productsWithVariants = new Set(variantRows.results.map((row) => row.product_id));
+    const productsWithImages = new Set(
+      imageRows.results.filter((row) => Number(row.image_count) > 0).map((row) => row.product_id)
+    );
 
     const statements = [];
     const touched = new Set();
@@ -1681,6 +1734,34 @@ async function supplierSync(env, account, createMissingProducts) {
       if (link) {
         linked += 1;
 
+        // Copy the supplier's photo into R2 so imported products are closer to
+        // publish-ready. Existing images are never replaced, so an image the
+        // owner uploads (or edits) always wins over the supplier's.
+        if (
+          item.images.length &&
+          !productsWithImages.has(link.product_id) &&
+          imagesImported < MAX_SUPPLIER_IMAGES_PER_SYNC
+        ) {
+          let sortOrder = 0;
+          for (const sourceUrl of item.images.slice(0, MAX_SUPPLIER_IMAGES_PER_PRODUCT)) {
+            if (imagesImported >= MAX_SUPPLIER_IMAGES_PER_SYNC) break;
+            try {
+              const url = await importSupplierImage(env, link.product_id, item.name, sourceUrl);
+              statements.push(
+                env.DB.prepare(
+                  `INSERT INTO product_images (id, product_id, url, alt, sort_order, is_primary)
+                   VALUES (?, ?, ?, ?, ?, ?)`
+                ).bind(randomId(), link.product_id, url, item.name, sortOrder, sortOrder === 0 ? 1 : 0)
+              );
+              imagesImported += 1;
+              sortOrder += 1;
+            } catch (error) {
+              console.error('[worker] supplier image import failed:', sourceUrl, error?.message || error);
+            }
+          }
+          if (sortOrder > 0) productsWithImages.add(link.product_id);
+        }
+
         // Drafts created by an earlier sync may still carry the supplier cost
         // because the RRP was not parsed yet. Replace it only when the draft
         // still has exactly that cost, so an admin-set price is never lost.
@@ -1745,7 +1826,7 @@ async function supplierSync(env, account, createMissingProducts) {
       .bind(failed ? 'partial' : 'success', updated, failed, nowIso(), logId)
       .run();
 
-    return ok({ result: { productsSeen: seen, productsUpdated: updated, created, linked, failed } });
+    return ok({ result: { productsSeen: seen, productsUpdated: updated, created, linked, imagesImported, failed } });
   } catch (error) {
     await env.DB.prepare(
       `UPDATE supplier_sync_logs
