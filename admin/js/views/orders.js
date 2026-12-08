@@ -297,39 +297,29 @@ export async function renderOrderDetail(view, context, id) {
         </section>
 
         <section class="card">
-          <div class="card__head"><h3>Supplier fulfilment</h3><span class="badge badge--gold">Manual submission</span></div>
+          <div class="card__head"><h3>Supplier fulfilment</h3><span class="badge badge--blue">Automatic routing</span></div>
           <div class="card__body stack">
             ${notice(
-              'Automated AW Dropship submission is not enabled. Place the order in the AW dashboard, then record the supplier reference here. Never submit an unpaid order.',
+              'Paid orders are split by supplier. Connectors with an order API can submit automatically; everything else waits in the supplier queue for manual submission. Unpaid orders are never sent.',
               ''
             )}
             ${
               order.payment_status !== 'paid'
-                ? '<p class="small muted">This order cannot be submitted until payment is verified.</p>'
-                : `<form id="supplier-submit-form" class="form-grid">
-                     <div class="field">
-                       <label for="external-order-id">AW order reference</label>
-                       <input id="external-order-id" name="external_order_id" type="text" placeholder="Reference shown in AW Dropship">
-                     </div>
-                     <div class="field">
-                       <label for="supplier-note">Note</label>
-                       <input id="supplier-note" name="note" type="text" placeholder="Submitted by…">
-                     </div>
-                     <div class="field field--full">
-                       <button class="btn" type="submit" id="supplier-submit-button">Record manual submission</button>
-                     </div>
-                   </form>`
+                ? '<p class="small muted">This order cannot be sent to a supplier until payment is verified.</p>'
+                : !supplierOrders.length
+                  ? `<div class="cluster"><button class="btn" type="button" id="route-supplier-button">Create supplier order</button><span class="small muted">Splits the paid order by linked supplier.</span></div>`
+                  : ''
             }
             ${
               supplierOrders.length
                 ? `<div class="table-wrap">
                      <table class="data-table" style="min-width:0">
-                       <thead><tr><th>Reference</th><th>Status</th><th>Tracking</th><th>Synced</th><th></th></tr></thead>
+                       <thead><tr><th>Supplier ref</th><th>Status</th><th>Tracking</th><th>Updated</th><th>Actions</th></tr></thead>
                        <tbody>
                          ${supplierOrders
                            .map(
                              (record) => `<tr>
-                               <td class="mono small">${escapeHtml(record.external_order_id || record.external_reference)}</td>
+                               <td class="mono small">${escapeHtml(record.external_order_id || record.external_reference || '—')}</td>
                                <td>${escapeHtml(statusLabel(record.status))}${
                                  record.last_error
                                    ? `<span class="cell-sub" style="color:var(--danger)">${escapeHtml(
@@ -341,15 +331,27 @@ export async function renderOrderDetail(view, context, id) {
                                  record.carrier ? `<span class="cell-sub">${escapeHtml(record.carrier)}</span>` : ''
                                }</td>
                                <td class="small muted nowrap">${formatDateTime(record.last_synced_at)}</td>
-                               <td class="right"><button class="btn btn--ghost btn--sm" type="button" data-sync-supplier="${escapeHtml(
-                                 record.id
-                               )}">Poll status</button></td>
+                               <td class="right">
+                                 <div class="cluster">
+                                   ${
+                                     ['pending', 'awaiting_manual', 'failed'].includes(record.status)
+                                       ? `<button class="btn btn--ghost btn--sm" type="button" data-submit-supplier-order="${escapeHtml(
+                                           record.id
+                                         )}">Submit</button>`
+                                       : ''
+                                   }
+                                   <button class="btn btn--ghost btn--sm" type="button" data-mark-supplier-order="${escapeHtml(
+                                     record.id
+                                   )}">Record</button>
+                                 </div>
+                               </td>
                              </tr>`
                            )
                            .join('')}
                        </tbody>
                      </table>
-                   </div>`
+                   </div>
+                   <p class="small muted">Manage the full supplier queue in <a class="link" href="#/supplier">Supplier</a>.</p>`
                 : '<p class="small muted">No supplier record yet.</p>'
             }
           </div>
@@ -544,29 +546,40 @@ export async function renderOrderDetail(view, context, id) {
     );
   });
 
-  view.querySelector('#supplier-submit-form')?.addEventListener('submit', (event) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const button = form.querySelector('button[type="submit"]');
-    if (!window.confirm('Confirm this order was placed in AW Dropship?')) return;
-    run(button, 'Recording…', () =>
-      adminApi(`/orders/${id}`, {
-        method: 'POST',
-        body: {
-          action: 'submit_supplier',
-          external_order_id: form.elements.external_order_id.value.trim(),
-          note: form.elements.note.value.trim()
-        }
-      })
+  view.querySelector('#route-supplier-button')?.addEventListener('click', (event) => {
+    const button = event.currentTarget;
+    if (!window.confirm('Create supplier order(s) for this paid order?')) return;
+    run(button, 'Routing…', () =>
+      adminApi(`/orders/${id}`, { method: 'POST', body: { action: 'route_supplier' } })
     );
   });
 
-  view.querySelectorAll('[data-sync-supplier]').forEach((button) => {
+  view.querySelectorAll('[data-submit-supplier-order]').forEach((button) => {
     button.addEventListener('click', () => {
-      run(button, 'Polling…', () =>
+      if (!window.confirm('Submit this order to the supplier now?')) return;
+      run(button, 'Submitting…', () =>
         adminApi(`/orders/${id}`, {
           method: 'POST',
-          body: { action: 'sync_supplier', supplier_order_id: button.dataset.syncSupplier }
+          body: { action: 'submit_supplier_order', supplier_order_id: button.dataset.submitSupplierOrder }
+        })
+      );
+    });
+  });
+
+  view.querySelectorAll('[data-mark-supplier-order]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const reference = window.prompt('Supplier order reference (optional):', '') ?? '';
+      const tracking = window.prompt('Tracking number (optional):', '') ?? '';
+      if (!reference.trim() && !tracking.trim()) return;
+      run(button, 'Recording…', () =>
+        adminApi(`/orders/${id}`, {
+          method: 'POST',
+          body: {
+            action: 'mark_supplier_submitted',
+            supplier_order_id: button.dataset.markSupplierOrder,
+            external_order_id: reference.trim(),
+            tracking_number: tracking.trim()
+          }
         })
       );
     });

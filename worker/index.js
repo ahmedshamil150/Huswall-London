@@ -10,6 +10,8 @@
  */
 
 import { extractRows, normaliseFeed } from '../integrations/suppliers/aw-dropship/mapper.js';
+import { canReprice, computeRetailPrice, normalisePricingRule, PRICING_MODES } from '../shared/js/pricing.js';
+import { verifyStripeSignature } from '../shared/js/stripe-signature.js';
 
 const SESSION_COOKIE = 'hl_admin';
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
@@ -301,7 +303,9 @@ const SETTINGS_SPEC = {
   'payments.account_name': { type: 'string', max: 120, public: false },
   'payments.sort_code': { type: 'string', max: 20, public: false },
   'payments.account_number': { type: 'string', max: 34, public: false },
-  'payments.instructions': { type: 'string', max: 600, public: false }
+  'payments.instructions': { type: 'string', max: 600, public: false },
+  'payments.stripe_enabled': { type: 'bool', public: false },
+  'payments.stripe_publishable_key': { type: 'string', max: 200, public: true }
 };
 
 /**
@@ -326,8 +330,51 @@ function manualPaymentDetails(settings) {
   return lines.join('\n');
 }
 
-function paymentProviderFor(settings) {
+function stripeConfigured(env) {
+  return Boolean(env?.STRIPE_SECRET_KEY);
+}
+
+/**
+ * Card checkout is the preferred provider once the owner enables Stripe and the
+ * secret key exists. Bank transfer remains available as a fallback for owners
+ * who have not connected Stripe yet.
+ */
+function paymentProviderFor(settings, env) {
+  if (settings['payments.stripe_enabled']) {
+    return stripeConfigured(env) ? 'stripe' : null;
+  }
   return manualPaymentDetails(settings) ? 'manual' : null;
+}
+
+function paymentConfig(settings, env) {
+  const provider = paymentProviderFor(settings, env);
+  if (provider === 'stripe') {
+    return {
+      available: true,
+      provider,
+      reason: 'Secure card payment. You will be redirected to Stripe to complete payment.'
+    };
+  }
+  if (provider === 'manual') {
+    return {
+      available: true,
+      provider,
+      reason: 'Bank transfer, verified by our team before dispatch.'
+    };
+  }
+  if (settings['payments.stripe_enabled'] && !stripeConfigured(env)) {
+    return {
+      available: false,
+      provider: null,
+      reason: 'Card payments are enabled but the Stripe secret key has not been configured yet.'
+    };
+  }
+  return {
+    available: false,
+    provider: null,
+    reason:
+      'Online payment is not available yet. The store owner can enable card payments in Settings → Payments.'
+  };
 }
 
 function validateSettingsInput(body) {
@@ -1316,6 +1363,18 @@ async function adminOrders(request, env, method, id, admin) {
     )
       .bind(randomId(), id, `Payment verified by ${admin.email}.`, actor)
       .run();
+
+    try {
+      await routeOrderToSuppliers(env, id);
+    } catch (error) {
+      console.error('[worker] supplier routing failed after manual payment:', error);
+      await env.DB.prepare(
+        `INSERT INTO order_events (id, order_id, event_type, message, actor)
+         VALUES (?, ?, 'supplier_routing_failed', ?, 'system')`
+      )
+        .bind(randomId(), id, String(error?.message || error).slice(0, 500))
+        .run();
+    }
     return ok({ marked_paid: true });
   }
 
@@ -1392,31 +1451,60 @@ async function adminOrders(request, env, method, id, admin) {
     return ok({ added: true });
   }
 
-  if (action === 'submit_supplier') {
+  if (action === 'submit_supplier' || action === 'route_supplier') {
     assert(order.payment_status === 'paid', 'Only paid orders can be sent to the supplier.', 409, 'PAYMENT_NOT_CONFIRMED');
-    const supplier = await env.DB.prepare("SELECT id FROM supplier_accounts WHERE connector = 'aw-dropship' LIMIT 1").first();
+    return ok(await routeOrderToSuppliers(env, id));
+  }
+
+  if (action === 'submit_supplier_order') {
+    const supplierOrderId = cleanText(body.supplier_order_id, 64);
+    assert(supplierOrderId, 'Choose a supplier order to submit.', 400, 'INVALID_SUPPLIER_ORDER');
+    return ok(await submitSupplierOrder(env, supplierOrderId));
+  }
+
+  if (action === 'mark_supplier_submitted') {
+    const supplierOrderId = cleanText(body.supplier_order_id, 64);
+    const externalId = cleanText(body.external_order_id, 160);
+    const carrier = cleanText(body.carrier, 80);
+    const trackingNumber = cleanText(body.tracking_number, 120);
+    const trackingUrl = cleanText(body.tracking_url, 500);
+    const supplierOrder = await env.DB.prepare('SELECT * FROM supplier_orders WHERE id = ? AND order_id = ?')
+      .bind(supplierOrderId, id)
+      .first();
+    assert(supplierOrder, 'Supplier order not found.', 404, 'SUPPLIER_ORDER_NOT_FOUND');
+    assert(externalId || trackingNumber, 'Enter the supplier reference or a tracking number.', 400, 'INVALID_SUPPLIER_ORDER');
+    if (trackingUrl) assert(/^https?:\/\//i.test(trackingUrl), 'Tracking URL must start with http:// or https://.', 400, 'INVALID_TRACKING_URL');
     await env.DB.prepare(
-      `INSERT INTO supplier_orders (id, order_id, supplier_id, external_reference, status, attempts, submitted_at, raw_payload, idempotency_key)
-       VALUES (?, ?, ?, ?, 'submitted', 1, ?, ?, ?)`
+      `UPDATE supplier_orders
+          SET status = 'submitted', sent_manually = 1, external_order_id = COALESCE(?, external_order_id),
+              carrier = COALESCE(?, carrier), tracking_number = COALESCE(?, tracking_number),
+              tracking_url = COALESCE(?, tracking_url), submitted_at = ?, last_synced_at = ?
+        WHERE id = ?`
     )
-      .bind(
-        randomId(),
-        id,
-        supplier?.id || null,
-        order.order_number,
-        nowIso(),
-        JSON.stringify({ manual: true, submitted_by: admin.email }),
-        `order:${id}`
-      )
+      .bind(externalId || null, carrier || null, trackingNumber || null, trackingUrl || null, nowIso(), nowIso(), supplierOrderId)
       .run();
-    await env.DB.prepare("UPDATE orders SET status = 'submitted_to_supplier', fulfilment_status = 'submitted_to_supplier', updated_at = ? WHERE id = ?")
-      .bind(nowIso(), id)
+    await env.DB.prepare(
+      `UPDATE orders SET status = 'submitted_to_supplier', fulfilment_status = 'submitted_to_supplier',
+         carrier = COALESCE(?, carrier), tracking_number = COALESCE(?, tracking_number),
+         tracking_url = COALESCE(?, tracking_url), updated_at = ? WHERE id = ?`
+    )
+      .bind(carrier || null, trackingNumber || null, trackingUrl || null, nowIso(), id)
       .run();
-    return ok({ manual: true });
+    await env.DB.prepare(
+      `INSERT INTO order_events (id, order_id, event_type, message, actor)
+       VALUES (?, ?, 'supplier_submission_recorded', ?, ?)`
+    )
+      .bind(randomId(), id, `Supplier submission recorded manually${externalId ? ` (${externalId})` : ''}.`, actor)
+      .run();
+    return ok({ recorded: true });
   }
 
   if (action === 'sync_supplier') {
-    throw new ApiError('Supplier API credentials are not configured.', 503, 'SUPPLIER_NOT_CONFIGURED');
+    throw new ApiError(
+      'Automatic tracking sync is not available for this connector yet. Record the tracking number on the order.',
+      409,
+      'SUPPLIER_TRACKING_UNSUPPORTED'
+    );
   }
 
   throw new ApiError('That order action is not supported.', 400, 'INVALID_ACTION');
@@ -1645,10 +1733,13 @@ async function supplierSync(env, account, createMissingProducts) {
     const products = await fetchSupplierCatalogue(env, account);
     seen = products.length;
 
-    const [productRows, variantRows, imageRows] = await Promise.all([
+    const [productRows, variantRows, imageRows, supplierRows] = await Promise.all([
       env.DB.prepare('SELECT id, sku, status, price_minor FROM products').all(),
       env.DB.prepare('SELECT id, product_id, sku FROM product_variants').all(),
-      env.DB.prepare('SELECT product_id, COUNT(*) AS image_count FROM product_images GROUP BY product_id').all()
+      env.DB.prepare('SELECT product_id, COUNT(*) AS image_count FROM product_images GROUP BY product_id').all(),
+      env.DB.prepare('SELECT supplier_sku, retail_price_minor FROM supplier_products WHERE supplier_id = ?')
+        .bind(account.id)
+        .all()
     ]);
 
     const productBySku = new Map(productRows.results.map((row) => [String(row.sku).toLowerCase(), row]));
@@ -1658,6 +1749,10 @@ async function supplierSync(env, account, createMissingProducts) {
         { product_id: row.product_id, variant_id: row.id }
       ])
     );
+    const supplierProductBySku = new Map(
+      supplierRows.results.map((row) => [String(row.supplier_sku).toLowerCase(), row])
+    );
+    const pricingRule = normalisePricingRule(account);
     const productsWithVariants = new Set(variantRows.results.map((row) => row.product_id));
     const productsWithImages = new Set(
       imageRows.results.filter((row) => Number(row.image_count) > 0).map((row) => row.product_id)
@@ -1677,20 +1772,25 @@ async function supplierSync(env, account, createMissingProducts) {
         link = variantBySku.get(key);
       }
 
+      const retailPrice = computeRetailPrice(item.priceMinor, pricingRule, item.rrpMinor);
+
       if (!link && createMissingProducts) {
         const productId = randomId();
         const slug = `${supplierSlugify(item.name) || 'supplier-product'}-${supplierShortHash(item.supplierSku)}`;
-        const price = item.rrpMinor ?? item.priceMinor ?? 0;
+        const price = retailPrice ?? item.rrpMinor ?? item.priceMinor ?? 0;
+        const compareAt = item.rrpMinor !== null && item.rrpMinor > price ? item.rrpMinor : null;
         statements.push(
           env.DB.prepare(
-            `INSERT INTO products (id, sku, slug, name, brand, price_minor, currency, status, availability, meta_title)
-             VALUES (?, ?, ?, ?, 'Hasswell London', ?, 'GBP', 'draft', ?, ?)`
+            `INSERT INTO products
+               (id, sku, slug, name, brand, price_minor, compare_at_price_minor, currency, status, availability, meta_title)
+             VALUES (?, ?, ?, ?, 'Hasswell London', ?, ?, 'GBP', 'draft', ?, ?)`
           ).bind(
             productId,
             item.supplierSku,
             slug,
             item.name,
             price,
+            compareAt,
             item.availability || 'out_of_stock',
             `${item.name} | Hasswell London`
           )
@@ -1710,13 +1810,14 @@ async function supplierSync(env, account, createMissingProducts) {
         env.DB.prepare(
           `INSERT INTO supplier_products
              (id, supplier_id, product_id, supplier_sku, supplier_price_minor, supplier_stock,
-              supplier_availability, last_synced_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+              supplier_availability, retail_price_minor, last_synced_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (supplier_id, supplier_sku) DO UPDATE SET
              product_id = excluded.product_id,
              supplier_price_minor = excluded.supplier_price_minor,
              supplier_stock = excluded.supplier_stock,
              supplier_availability = excluded.supplier_availability,
+             retail_price_minor = excluded.retail_price_minor,
              last_synced_at = excluded.last_synced_at`
         ).bind(
           randomId(),
@@ -1726,6 +1827,7 @@ async function supplierSync(env, account, createMissingProducts) {
           item.priceMinor,
           item.stock,
           item.availability,
+          retailPrice,
           syncedAt
         )
       );
@@ -1762,22 +1864,24 @@ async function supplierSync(env, account, createMissingProducts) {
           if (sortOrder > 0) productsWithImages.add(link.product_id);
         }
 
-        // Drafts created by an earlier sync may still carry the supplier cost
-        // because the RRP was not parsed yet. Replace it only when the draft
-        // still has exactly that cost, so an admin-set price is never lost.
-        if (
-          link.product &&
-          item.rrpMinor !== null &&
-          link.product.status === 'draft' &&
-          Number(link.product.price_minor) === Number(item.priceMinor ?? 0)
-        ) {
-          statements.push(
-            env.DB.prepare('UPDATE products SET price_minor = ?, updated_at = ? WHERE id = ?').bind(
-              item.rrpMinor,
-              syncedAt,
-              link.product.id
-            )
-          );
+        // Re-price the store product only when the current price still matches
+        // the price the sync applied last time. That keeps manual price edits
+        // intact while letting supplier cost changes flow through.
+        if (link.product && retailPrice !== null) {
+          const previousRetail = supplierProductBySku.get(key)?.retail_price_minor ?? null;
+          if (
+            canReprice(link.product.price_minor, previousRetail, {
+              isDraft: link.product.status === 'draft'
+            })
+          ) {
+            const compareAt =
+              item.rrpMinor !== null && item.rrpMinor > retailPrice ? item.rrpMinor : null;
+            statements.push(
+              env.DB.prepare(
+                'UPDATE products SET price_minor = ?, compare_at_price_minor = ?, updated_at = ? WHERE id = ?'
+              ).bind(retailPrice, compareAt, syncedAt, link.product.id)
+            );
+          }
         }
 
         // A product-level SKU match on a product that has variants cannot be
@@ -1859,6 +1963,377 @@ async function runScheduledSupplierSync(env) {
   }
 }
 
+/* =========================================================================
+   Supplier order routing
+
+   A paid order is split by supplier. Each supplier gets one supplier_orders
+   row (idempotent per order + supplier) and the item-level cost breakdown.
+   Submission only happens when the account has auto-submit enabled AND its
+   connector advertises orderSubmission; otherwise the row waits in the admin
+   queue for a human.
+   ========================================================================= */
+
+const SUPPLIER_CONNECTOR_CAPABILITIES = {
+  'aw-dropship': {
+    label: 'AW Dropship',
+    productImport: true,
+    stockSync: true,
+    priceSync: true,
+    orderSubmission: false,
+    tracking: false,
+    reason: 'AW does not publish an order-creation API. Submit in the AW dashboard.'
+  },
+  'custom-api': {
+    label: 'Custom API',
+    productImport: false,
+    stockSync: false,
+    priceSync: false,
+    orderSubmission: true,
+    tracking: false,
+    reason: 'Generic JSON order endpoint. Requires an HTTPS base URL and token secret.'
+  },
+  manual: {
+    label: 'Manual',
+    productImport: false,
+    stockSync: false,
+    priceSync: false,
+    orderSubmission: false,
+    tracking: false,
+    reason: 'No automation. Orders are recorded for manual fulfilment.'
+  }
+};
+
+function supplierCapabilities(account) {
+  const base = SUPPLIER_CONNECTOR_CAPABILITIES[account?.connector] || SUPPLIER_CONNECTOR_CAPABILITIES.manual;
+  return { ...base, account_id: account?.id || null };
+}
+
+function supplierTokenFor(env, account) {
+  const ref = String(account?.credentials_ref || '').trim();
+  if (!/^[A-Z0-9_]+$/.test(ref)) return null;
+  return env[ref] || null;
+}
+
+function supplierOrderPayload(order, items) {
+  return {
+    reference: order.order_number,
+    placed_at: order.placed_at,
+    currency: order.currency,
+    customer: {
+      name: order.shipping_name,
+      email: order.email,
+      phone: order.phone || null
+    },
+    shipping_address: {
+      line1: order.shipping_line1,
+      line2: order.shipping_line2 || null,
+      city: order.shipping_city,
+      region: order.shipping_region || null,
+      postcode: order.shipping_postcode,
+      country: order.shipping_country
+    },
+    items: items.map((item) => ({
+      sku: item.supplier_sku,
+      quantity: item.quantity,
+      unit_cost_minor: item.unit_cost_minor
+    })),
+    notes: order.delivery_notes || null
+  };
+}
+
+async function submitSupplierOrder(env, supplierOrderId) {
+  const supplierOrder = await env.DB.prepare('SELECT * FROM supplier_orders WHERE id = ?').bind(supplierOrderId).first();
+  if (!supplierOrder) throw new ApiError('Supplier order not found.', 404, 'SUPPLIER_ORDER_NOT_FOUND');
+  const order = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(supplierOrder.order_id).first();
+  if (!order) throw new ApiError('Order not found.', 404, 'ORDER_NOT_FOUND');
+  assert(order.payment_status === 'paid', 'Only paid orders can be sent to a supplier.', 409, 'PAYMENT_NOT_CONFIRMED');
+  if (['submitted', 'dispatched', 'delivered'].includes(supplierOrder.status)) {
+    return { already_submitted: true, status: supplierOrder.status };
+  }
+
+  const account = supplierOrder.supplier_id
+    ? await env.DB.prepare('SELECT * FROM supplier_accounts WHERE id = ?').bind(supplierOrder.supplier_id).first()
+    : null;
+  if (!account) throw new ApiError('This order has no supplier account linked.', 409, 'SUPPLIER_NOT_LINKED');
+
+  const capability = supplierCapabilities(account);
+  if (!capability.orderSubmission) {
+    await env.DB.prepare(
+      "UPDATE supplier_orders SET status = 'awaiting_manual', last_error = ?, attempts = attempts + 1 WHERE id = ?"
+    )
+      .bind(capability.reason, supplierOrderId)
+      .run();
+    return { submitted: false, manual: true, reason: capability.reason };
+  }
+
+  const token = supplierTokenFor(env, account);
+  if (!token) {
+    await env.DB.prepare(
+      "UPDATE supplier_orders SET status = 'failed', last_error = ?, attempts = attempts + 1 WHERE id = ?"
+    )
+      .bind(`Secret ${account.credentials_ref || ''} is not configured.`, supplierOrderId)
+      .run();
+    throw new ApiError('The supplier API token is not configured.', 503, 'SUPPLIER_NOT_CONFIGURED');
+  }
+
+  const base = String(account.api_base_url || '').replace(/\/+$/, '');
+  assert(/^https:\/\//i.test(base), 'The supplier base URL must use https.', 409, 'SUPPLIER_NOT_CONFIGURED');
+  const path = String(account.order_path || '/orders');
+  const endpoint = /^https?:\/\//i.test(path) ? path : `${base}${path.startsWith('/') ? path : `/${path}`}`;
+  assert(/^https:\/\//i.test(endpoint), 'The supplier order endpoint must use https.', 409, 'SUPPLIER_NOT_CONFIGURED');
+
+  const items = await env.DB.prepare('SELECT * FROM supplier_order_items WHERE supplier_order_id = ?')
+    .bind(supplierOrderId)
+    .all();
+  const payload = supplierOrderPayload(order, items.results);
+
+  let response;
+  try {
+    response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        accept: 'application/json',
+        'idempotency-key': supplierOrder.idempotency_key || `supplier-order:${supplierOrderId}`
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(20000)
+    });
+  } catch {
+    await env.DB.prepare(
+      "UPDATE supplier_orders SET status = 'failed', last_error = ?, attempts = attempts + 1 WHERE id = ?"
+    )
+      .bind('The supplier API could not be reached.', supplierOrderId)
+      .run();
+    throw new ApiError('The supplier API could not be reached.', 504, 'SUPPLIER_NETWORK_ERROR');
+  }
+
+  const text = await response.text();
+  let result = null;
+  try {
+    result = text ? JSON.parse(text) : null;
+  } catch {
+    result = null;
+  }
+
+  if (!response.ok) {
+    const message = result?.message || result?.error?.message || result?.error || `Supplier responded ${response.status}.`;
+    await env.DB.prepare(
+      "UPDATE supplier_orders SET status = 'failed', last_error = ?, attempts = attempts + 1, raw_payload = ? WHERE id = ?"
+    )
+      .bind(String(message).slice(0, 500), text.slice(0, 10000), supplierOrderId)
+      .run();
+    throw new ApiError(`Supplier rejected the order: ${String(message).slice(0, 200)}`, 502, 'SUPPLIER_ORDER_FAILED');
+  }
+
+  const externalId = result?.order_id || result?.id || result?.reference || null;
+  const carrier = result?.carrier || null;
+  const trackingNumber = result?.tracking_number || result?.tracking?.number || null;
+  const trackingUrl = result?.tracking_url || result?.tracking?.url || null;
+
+  await env.DB.prepare(
+    `UPDATE supplier_orders
+        SET status = 'submitted', external_order_id = ?, carrier = ?, tracking_number = ?,
+            tracking_url = ?, raw_payload = ?, attempts = attempts + 1, submitted_at = ?, last_synced_at = ?
+      WHERE id = ?`
+  )
+    .bind(
+      externalId,
+      carrier,
+      trackingNumber,
+      trackingUrl,
+      text.slice(0, 10000),
+      nowIso(),
+      nowIso(),
+      supplierOrderId
+    )
+    .run();
+
+  await env.DB.prepare(
+    `UPDATE orders SET status = 'submitted_to_supplier', fulfilment_status = 'submitted_to_supplier',
+       carrier = COALESCE(?, carrier), tracking_number = COALESCE(?, tracking_number),
+       tracking_url = COALESCE(?, tracking_url), updated_at = ?
+     WHERE id = ?`
+  )
+    .bind(carrier, trackingNumber, trackingUrl, nowIso(), order.id)
+    .run();
+
+  await env.DB.prepare(
+    `INSERT INTO order_events (id, order_id, event_type, message, actor)
+     VALUES (?, ?, 'submitted_to_supplier', ?, 'system')`
+  )
+    .bind(
+      randomId(),
+      order.id,
+      `Sent to ${account.name}${externalId ? ` (reference ${externalId})` : ''}.`
+    )
+    .run();
+
+  return { submitted: true, external_order_id: externalId, status: 'submitted' };
+}
+
+async function routeOrderToSuppliers(env, orderId) {
+  const order = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(orderId).first();
+  if (!order) throw new ApiError('Order not found.', 404, 'ORDER_NOT_FOUND');
+  if (order.payment_status !== 'paid') return { routed: false, reason: 'unpaid' };
+
+  const { results: items } = await env.DB.prepare('SELECT * FROM order_items WHERE order_id = ?')
+    .bind(orderId)
+    .all();
+  if (!items.length) return { routed: false, reason: 'empty' };
+
+  const productIds = [...new Set(items.map((item) => item.product_id).filter(Boolean))];
+  const links = productIds.length
+    ? await env.DB.prepare(
+        `SELECT sp.supplier_id, sp.product_id, sp.supplier_sku, sp.supplier_price_minor,
+                sa.name, sa.connector, sa.api_base_url, sa.credentials_ref, sa.order_path,
+                sa.auto_submit_orders
+           FROM supplier_products sp
+           JOIN supplier_accounts sa ON sa.id = sp.supplier_id
+          WHERE sa.is_active = 1 AND sp.product_id IN (${productIds.map(() => '?').join(',')})`
+      )
+        .bind(...productIds)
+        .all()
+    : { results: [] };
+
+  const byProduct = new Map(links.results.map((row) => [row.product_id, row]));
+
+  const groups = new Map();
+  for (const item of items) {
+    const link = byProduct.get(item.product_id) || null;
+    const key = link?.supplier_id || 'unassigned';
+    if (!groups.has(key)) groups.set(key, { account: link, items: [] });
+    groups.get(key).items.push({
+      order_item_id: item.id,
+      supplier_sku: link?.supplier_sku || item.sku,
+      quantity: item.quantity,
+      unit_cost_minor: link?.supplier_price_minor ?? null
+    });
+  }
+
+  const created = [];
+  for (const [key, group] of groups) {
+    const supplierId = key === 'unassigned' ? null : key;
+    const idempotencyKey = `order:${orderId}:supplier:${supplierId || 'unassigned'}`;
+    const supplierOrderId = randomId();
+    const inserted = await env.DB.prepare(
+      `INSERT INTO supplier_orders (id, order_id, supplier_id, external_reference, status, idempotency_key)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (idempotency_key) DO NOTHING`
+    )
+      .bind(
+        supplierOrderId,
+        orderId,
+        supplierId,
+        order.order_number,
+        supplierId ? 'pending' : 'awaiting_manual',
+        idempotencyKey
+      )
+      .run();
+
+    if (!inserted.meta?.changes) continue;
+
+    for (const item of group.items) {
+      await env.DB.prepare(
+        `INSERT INTO supplier_order_items
+           (id, supplier_order_id, order_item_id, supplier_sku, quantity, unit_cost_minor)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          randomId(),
+          supplierOrderId,
+          item.order_item_id,
+          item.supplier_sku,
+          item.quantity,
+          item.unit_cost_minor
+        )
+        .run();
+    }
+
+    created.push({ supplierOrderId, supplierId });
+
+    if (!supplierId) {
+      await env.DB.prepare(
+        `INSERT INTO order_events (id, order_id, event_type, message, actor)
+         VALUES (?, ?, 'supplier_unassigned', ?, 'system')`
+      )
+        .bind(randomId(), orderId, 'No active supplier is linked to every item; fulfil manually.')
+        .run();
+      continue;
+    }
+
+    const account = group.account;
+    const capability = supplierCapabilities(account);
+    if (account.auto_submit_orders && capability.orderSubmission) {
+      try {
+        await submitSupplierOrder(env, supplierOrderId);
+      } catch (error) {
+        await env.DB.prepare(
+          `INSERT INTO order_events (id, order_id, event_type, message, actor)
+           VALUES (?, ?, 'supplier_submission_failed', ?, 'system')`
+        )
+          .bind(randomId(), orderId, String(error?.message || error).slice(0, 500))
+          .run();
+      }
+    } else {
+      await env.DB.prepare("UPDATE supplier_orders SET status = 'awaiting_manual' WHERE id = ?")
+        .bind(supplierOrderId)
+        .run();
+      await env.DB.prepare(
+        `INSERT INTO order_events (id, order_id, event_type, message, actor)
+         VALUES (?, ?, 'supplier_queued', ?, 'system')`
+      )
+        .bind(
+          randomId(),
+          orderId,
+          `${account.name} order queued for ${capability.orderSubmission ? 'manual submission' : 'manual fulfilment'}.`
+        )
+        .run();
+    }
+  }
+
+  if (created.length && order.status === 'paid') {
+    await env.DB.prepare(
+      "UPDATE orders SET status = 'awaiting_supplier', fulfilment_status = 'awaiting_supplier', updated_at = ? WHERE id = ?"
+    )
+      .bind(nowIso(), orderId)
+      .run();
+  }
+
+  return { routed: true, supplier_orders: created.length };
+}
+
+function supplierPricingFromBody(body) {
+  const out = {};
+  if (body.pricing_mode !== undefined) {
+    const mode = cleanText(body.pricing_mode, 30);
+    assert(PRICING_MODES.includes(mode), 'Choose a valid pricing rule.', 400, 'INVALID_SUPPLIER', {
+      field: 'pricing_mode'
+    });
+    out.pricing_mode = mode;
+  }
+  const numeric = [
+    ['pricing_value', 0, 1000000],
+    ['min_margin_minor', 0, 1000000],
+    ['round_to_minor', 0, 100000],
+    ['shipping_cost_minor', 0, 100000]
+  ];
+  for (const [field, min, max] of numeric) {
+    if (body[field] === undefined) continue;
+    const value = asInt(body[field], { min, max, fallback: null });
+    assert(value !== null, `Enter a valid value for ${field}.`, 400, 'INVALID_SUPPLIER', { field });
+    out[field] = value;
+  }
+  if (body.auto_submit_orders !== undefined) out.auto_submit_orders = asBool(body.auto_submit_orders) ? 1 : 0;
+  if (body.order_path !== undefined) {
+    const path = cleanText(body.order_path, 200);
+    if (path) assert(/^\/|^https:\/\//i.test(path), 'Order path must start with / or https://.', 400, 'INVALID_SUPPLIER', { field: 'order_path' });
+    out.order_path = path || null;
+  }
+  return out;
+}
+
 async function adminSuppliers(request, env, method, admin) {
   if (method === 'GET') {
     const accounts = await env.DB.prepare('SELECT * FROM supplier_accounts ORDER BY created_at').all();
@@ -1867,21 +2342,41 @@ async function adminSuppliers(request, env, method, admin) {
       'SELECT supplier_id, count(*) AS products, sum(CASE WHEN product_id IS NOT NULL THEN 1 ELSE 0 END) AS linked FROM supplier_products GROUP BY supplier_id'
     ).all();
     const bySupplier = new Map(counts.results.map((row) => [row.supplier_id, row]));
+    const supplierOrders = await env.DB.prepare(
+      `SELECT so.id, so.order_id, so.supplier_id, so.status, so.external_reference,
+              so.external_order_id, so.carrier, so.tracking_number, so.tracking_url,
+              so.last_error, so.attempts, so.submitted_at, so.created_at,
+              o.order_number, o.email, o.total_minor, o.currency, o.status AS order_status
+         FROM supplier_orders so
+         JOIN orders o ON o.id = so.order_id
+        ORDER BY so.created_at DESC LIMIT 50`
+    ).all();
     return ok({
-      items: accounts.results.map((account) => ({
-        ...account,
-        capabilities: parseJson(account.capabilities, {}),
-        counts: bySupplier.get(account.id) || { products: 0, linked: 0 },
-        runtime: {
-          token_configured: Boolean(supplierToken(env, account)),
-          credentials_ref: supplierCredentialsRef(account),
-          base_url: supplierBaseUrl(env, account),
-          order_submission_enabled: false,
-          order_submission_verified: false,
-          manual_submission_required: true
-        }
-      })),
-      logs: logs.results
+      items: accounts.results.map((account) => {
+        const capabilities = supplierCapabilities(account);
+        return {
+          ...account,
+          capabilities,
+          counts: bySupplier.get(account.id) || { products: 0, linked: 0 },
+          runtime: {
+            token_configured: Boolean(supplierTokenFor(env, account)),
+            credentials_ref: supplierCredentialsRef(account),
+            base_url: supplierBaseUrl(env, account),
+            order_submission_enabled: Boolean(account.auto_submit_orders && capabilities.orderSubmission),
+            order_submission_supported: Boolean(capabilities.orderSubmission),
+            manual_submission_required: !capabilities.orderSubmission,
+            order_submission_reason: capabilities.reason
+          }
+        };
+      }),
+      logs: logs.results,
+      orders: supplierOrders.results,
+      connectors: Object.entries(SUPPLIER_CONNECTOR_CAPABILITIES).map(([value, capability]) => ({
+        value,
+        label: capability.label,
+        orderSubmission: capability.orderSubmission,
+        productImport: capability.productImport
+      }))
     });
   }
 
@@ -1889,6 +2384,110 @@ async function adminSuppliers(request, env, method, admin) {
   const body = await readJson(request);
   const action = cleanText(body.action, 40);
   const supplierId = cleanText(body.supplier_id, 64);
+
+  if (action === 'create') {
+    const name = cleanText(body.name, 120);
+    const connector = cleanText(body.connector, 40) || 'manual';
+    assert(name, 'Enter a supplier name.', 400, 'INVALID_SUPPLIER');
+    assert(SUPPLIER_CONNECTOR_CAPABILITIES[connector], 'Choose a supported connector.', 400, 'INVALID_SUPPLIER');
+    const baseUrl = cleanText(body.api_base_url, 300);
+    if (baseUrl) assert(/^https:\/\//i.test(baseUrl), 'Supplier base URL must use https.', 400, 'INVALID_SUPPLIER');
+    const ref = cleanText(body.credentials_ref, 80);
+    if (ref) {
+      assert(
+        /^[A-Z0-9_]+$/.test(ref),
+        'Enter the name of the Worker secret that holds the token, for example SUPPLIER_API_TOKEN. Do not paste the token itself.',
+        400,
+        'INVALID_SUPPLIER'
+      );
+    }
+    const pricing = supplierPricingFromBody(body);
+    const id = randomId();
+    const slug = `${supplierSlugify(name) || 'supplier'}-${supplierShortHash(id)}`;
+    await env.DB.prepare(
+      `INSERT INTO supplier_accounts
+         (id, name, slug, connector, is_active, api_base_url, credentials_ref, notes,
+          pricing_mode, pricing_value, min_margin_minor, round_to_minor, auto_submit_orders,
+          order_path, shipping_cost_minor)
+       VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(
+        id,
+        name,
+        slug,
+        connector,
+        baseUrl || null,
+        ref || null,
+        cleanText(body.notes, 1000) || null,
+        pricing.pricing_mode || 'rrp',
+        pricing.pricing_value ?? 0,
+        pricing.min_margin_minor ?? 0,
+        pricing.round_to_minor ?? 0,
+        pricing.auto_submit_orders ?? 0,
+        pricing.order_path ?? null,
+        pricing.shipping_cost_minor ?? 0
+      )
+      .run();
+    return ok({ created: true, id }, 201);
+  }
+
+  if (action === 'submit_supplier_order') {
+    const supplierOrderId = cleanText(body.supplier_order_id, 64);
+    assert(supplierOrderId, 'Choose a supplier order to submit.', 400, 'INVALID_SUPPLIER_ORDER');
+    return ok(await submitSupplierOrder(env, supplierOrderId));
+  }
+
+  if (action === 'mark_supplier_submitted') {
+    const supplierOrderId = cleanText(body.supplier_order_id, 64);
+    const externalId = cleanText(body.external_order_id, 160);
+    const carrier = cleanText(body.carrier, 80);
+    const trackingNumber = cleanText(body.tracking_number, 120);
+    const trackingUrl = cleanText(body.tracking_url, 500);
+    const supplierOrder = await env.DB.prepare('SELECT * FROM supplier_orders WHERE id = ?')
+      .bind(supplierOrderId)
+      .first();
+    assert(supplierOrder, 'Supplier order not found.', 404, 'SUPPLIER_ORDER_NOT_FOUND');
+    assert(externalId || trackingNumber, 'Enter the supplier reference or a tracking number.', 400, 'INVALID_SUPPLIER_ORDER');
+    if (trackingUrl) assert(/^https?:\/\//i.test(trackingUrl), 'Tracking URL must start with http:// or https://.', 400, 'INVALID_TRACKING_URL');
+
+    await env.DB.prepare(
+      `UPDATE supplier_orders
+          SET status = 'submitted', sent_manually = 1, external_order_id = COALESCE(?, external_order_id),
+              carrier = COALESCE(?, carrier), tracking_number = COALESCE(?, tracking_number),
+              tracking_url = COALESCE(?, tracking_url), submitted_at = ?, last_synced_at = ?
+        WHERE id = ?`
+    )
+      .bind(externalId || null, carrier || null, trackingNumber || null, trackingUrl || null, nowIso(), nowIso(), supplierOrderId)
+      .run();
+
+    await env.DB.prepare(
+      `UPDATE orders SET status = 'submitted_to_supplier', fulfilment_status = 'submitted_to_supplier',
+         carrier = COALESCE(?, carrier), tracking_number = COALESCE(?, tracking_number),
+         tracking_url = COALESCE(?, tracking_url), updated_at = ? WHERE id = ?`
+    )
+      .bind(carrier || null, trackingNumber || null, trackingUrl || null, nowIso(), supplierOrder.order_id)
+      .run();
+
+    await env.DB.prepare(
+      `INSERT INTO order_events (id, order_id, event_type, message, actor)
+       VALUES (?, ?, 'supplier_submission_recorded', ?, ?)`
+    )
+      .bind(
+        randomId(),
+        supplierOrder.order_id,
+        `Supplier submission recorded manually${externalId ? ` (${externalId})` : ''}.`,
+        `admin:${admin.email}`
+      )
+      .run();
+    return ok({ recorded: true });
+  }
+
+  if (action === 'route_order') {
+    const orderId = cleanText(body.order_id, 64);
+    assert(orderId, 'Choose an order.', 400, 'INVALID_ORDER');
+    return ok(await routeOrderToSuppliers(env, orderId));
+  }
+
   const account = await env.DB.prepare('SELECT * FROM supplier_accounts WHERE id = ?').bind(supplierId).first();
   assert(account, 'That supplier account could not be found.', 404, 'SUPPLIER_NOT_FOUND');
 
@@ -1911,6 +2510,11 @@ async function adminSuppliers(request, env, method, admin) {
       updates.api_base_url = baseUrl || null;
     }
     if (body.notes !== undefined) updates.notes = cleanText(body.notes, 1000) || null;
+    if (body.connector !== undefined) {
+      const connector = cleanText(body.connector, 40);
+      assert(SUPPLIER_CONNECTOR_CAPABILITIES[connector], 'Choose a supported connector.', 400, 'INVALID_SUPPLIER');
+      updates.connector = connector;
+    }
     if (body.credentials_ref !== undefined) {
       const ref = cleanText(body.credentials_ref, 80);
       if (ref) {
@@ -1923,6 +2527,7 @@ async function adminSuppliers(request, env, method, admin) {
       }
       updates.credentials_ref = ref || null;
     }
+    Object.assign(updates, supplierPricingFromBody(body));
     const columns = Object.keys(updates);
     assert(columns.length, 'No changes were provided.', 400, 'INVALID_SUPPLIER');
     await env.DB.prepare(
@@ -1934,11 +2539,23 @@ async function adminSuppliers(request, env, method, admin) {
   }
 
   if (action === 'test') {
+    assert(
+      supplierCapabilities(account).productImport,
+      'This connector does not support catalogue sync.',
+      409,
+      'SUPPLIER_CATALOGUE_UNSUPPORTED'
+    );
     const products = await fetchSupplierCatalogue(env, account);
     return ok({ products_found: products.length, base_url: supplierBaseUrl(env, account) });
   }
 
   if (action === 'sync') {
+    assert(
+      supplierCapabilities(account).productImport,
+      'This connector does not support catalogue sync.',
+      409,
+      'SUPPLIER_CATALOGUE_UNSUPPORTED'
+    );
     return supplierSync(env, account, asBool(body.create_missing_products));
   }
 
@@ -2004,18 +2621,12 @@ async function handlePublic(request, env, url, path) {
     const settings = await loadSettings(env);
     const currency = settings['store.currency'] || 'GBP';
     const regions = Array.isArray(settings['shipping.regions']) ? settings['shipping.regions'] : ['GB'];
-    const provider = paymentProviderFor(settings);
+    const payment = paymentConfig(settings, env);
     return ok({
       store_name: settings['store.name'] || 'Hasswell London',
       currency,
-      payment_provider: provider,
-      payment_status: provider
-        ? { available: true, provider, reason: 'Bank transfer, verified by our team before dispatch.' }
-        : {
-            available: false,
-            reason:
-              'Online payment is not available yet. The store owner can enable bank transfer by adding real account details in Settings.'
-          },
+      payment_provider: payment.provider,
+      payment_status: payment,
       shipping_countries: regions,
       shipping_note: settings['shipping.estimate'] || ''
     });
@@ -2077,15 +2688,9 @@ async function handlePublic(request, env, url, path) {
 
   if (path === '/cart/validate' && method === 'POST') return cartValidate(request, env);
   if (path === '/checkout/create-order' && method === 'POST') return createOrder(request, env);
+  if (path === '/checkout/retry-payment' && method === 'POST') return retryPayment(request, env);
   if (path === '/orders/status' && method === 'GET') return orderStatus(env, url);
-
-  if (path === '/checkout/retry-payment' && method === 'POST') {
-    throw new ApiError(
-      'There is no card payment to retry. Bank-transfer orders are confirmed once we verify your payment.',
-      409,
-      'PAYMENT_NOT_RETRYABLE'
-    );
-  }
+  if (path === '/stripe/webhook' && method === 'POST') return stripeWebhook(request, env);
 
   throw new ApiError('Not found.', 404, 'NOT_FOUND');
 }
@@ -2307,8 +2912,362 @@ async function cartValidate(request, env) {
     removed_count: Math.max(0, requested.length - cart.items.length),
     shipping_countries: cart.regions,
     shipping_note: settings['shipping.estimate'] || '',
-    payment_provider: paymentProviderFor(settings)
+    payment_provider: paymentProviderFor(settings, env)
   });
+}
+
+/* -------------------------------------------------------------------------
+   Stripe Checkout
+
+   Card details never touch this Worker. Orders are created first (stock is
+   reserved), then a hosted Stripe Checkout Session is opened. Payment is only
+   confirmed by a signed webhook, never by the browser returning to the site.
+   ------------------------------------------------------------------------- */
+
+function stripeEncode(params, prefix = '', pairs = []) {
+  for (const [key, value] of Object.entries(params || {})) {
+    if (value === undefined || value === null) continue;
+    const name = prefix ? `${prefix}[${key}]` : key;
+    if (typeof value === 'object' && !Array.isArray(value)) {
+      stripeEncode(value, name, pairs);
+    } else {
+      pairs.push(`${encodeURIComponent(name)}=${encodeURIComponent(String(value))}`);
+    }
+  }
+  return pairs.join('&');
+}
+
+async function stripeRequest(env, method, path, params = null, idempotencyKey = null) {
+  assert(stripeConfigured(env), 'Stripe is not configured.', 503, 'PAYMENT_PROVIDER_UNAVAILABLE');
+  const base = String(env.STRIPE_API_BASE || 'https://api.stripe.com').replace(/\/+$/, '');
+  const headers = { authorization: `Bearer ${env.STRIPE_SECRET_KEY}` };
+  let body;
+  if (params) {
+    headers['content-type'] = 'application/x-www-form-urlencoded';
+    body = stripeEncode(params);
+  }
+  if (idempotencyKey) headers['idempotency-key'] = idempotencyKey;
+
+  let response;
+  try {
+    response = await fetch(`${base}${path}`, {
+      method,
+      headers,
+      body,
+      signal: AbortSignal.timeout(20000)
+    });
+  } catch {
+    throw new ApiError(
+      'The card payment provider could not be reached. Your card has not been charged.',
+      502,
+      'PAYMENT_PROVIDER_UNAVAILABLE'
+    );
+  }
+
+  const text = await response.text();
+  let payload = null;
+  if (text) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = null;
+    }
+  }
+
+  if (!response.ok) {
+    const message = payload?.error?.message || `Stripe responded ${response.status}.`;
+    throw new ApiError(`Card payment could not be started: ${message}`, 502, 'PAYMENT_PROVIDER_ERROR');
+  }
+  return payload;
+}
+
+function stripeLineItems(order, items, currency) {
+  const params = {};
+  items.forEach((item, index) => {
+    const label = item.variant_name ? `${item.name} — ${item.variant_name}` : item.name;
+    params[index] = {
+      quantity: item.quantity,
+      price_data: {
+        currency: String(currency).toLowerCase(),
+        unit_amount: item.unit_price_minor,
+        product_data: { name: label.slice(0, 250) }
+      }
+    };
+  });
+  if (order.shipping_minor > 0) {
+    params[items.length] = {
+      quantity: 1,
+      price_data: {
+        currency: String(currency).toLowerCase(),
+        unit_amount: order.shipping_minor,
+        product_data: { name: 'Delivery' }
+      }
+    };
+  }
+  return params;
+}
+
+async function createStripeSession(env, requestUrl, order, items) {
+  const token = await orderToken(order, env);
+  const confirmation = `${requestUrl.origin}/order-confirmation?order=${encodeURIComponent(
+    order.order_number
+  )}&token=${encodeURIComponent(token)}`;
+  const expiresAt = Math.floor(Date.now() / 1000) + 31 * 60;
+
+  const session = await stripeRequest(
+    env,
+    'POST',
+    '/v1/checkout/sessions',
+    {
+      mode: 'payment',
+      success_url: `${confirmation}&paid=1`,
+      cancel_url: `${confirmation}&cancelled=1`,
+      customer_email: order.email,
+      client_reference_id: order.id,
+      expires_at: expiresAt,
+      line_items: stripeLineItems(order, items, order.currency),
+      metadata: { order_id: order.id, order_number: order.order_number },
+      payment_intent_data: { metadata: { order_id: order.id } }
+    },
+    `checkout:${order.id}:${expiresAt}`
+  );
+
+  await env.DB.prepare(
+    `INSERT INTO payment_transactions
+       (id, order_id, provider, provider_reference, amount_minor, currency, status, checkout_url, expires_at)
+     VALUES (?, ?, 'stripe', ?, ?, ?, 'pending', ?, ?)`
+  )
+    .bind(
+      randomId(),
+      order.id,
+      session.id,
+      order.total_minor,
+      order.currency,
+      session.url,
+      new Date(expiresAt * 1000).toISOString()
+    )
+    .run();
+
+  return session;
+}
+
+async function pendingStripeSession(env, order) {
+  const tx = await env.DB.prepare(
+    `SELECT checkout_url, expires_at FROM payment_transactions
+      WHERE order_id = ? AND provider = 'stripe' AND status = 'pending'
+      ORDER BY created_at DESC LIMIT 1`
+  )
+    .bind(order.id)
+    .first();
+  if (!tx?.checkout_url) return null;
+  const expires = Date.parse(tx.expires_at || '');
+  if (Number.isFinite(expires) && expires - Date.now() < 60000) return null;
+  return tx.checkout_url;
+}
+
+async function stripeWebhook(request, env) {
+  const raw = await request.text();
+  const signature = request.headers.get('stripe-signature');
+  assert(env.STRIPE_WEBHOOK_SECRET, 'Stripe webhooks are not configured.', 503, 'WEBHOOK_NOT_CONFIGURED');
+
+  let valid = false;
+  try {
+    valid = await verifyStripeSignature({
+      payload: raw,
+      header: signature,
+      secret: env.STRIPE_WEBHOOK_SECRET
+    });
+  } catch {
+    valid = false;
+  }
+  if (!valid) throw new ApiError('Invalid Stripe signature.', 400, 'INVALID_SIGNATURE');
+
+  let event;
+  try {
+    event = JSON.parse(raw);
+  } catch {
+    throw new ApiError('Invalid Stripe payload.', 400, 'INVALID_PAYLOAD');
+  }
+  if (!event?.id || !event?.type) return ok({ received: true });
+
+  const inserted = await env.DB.prepare(
+    `INSERT INTO webhook_events (id, provider, event_id, event_type, status, payload)
+     VALUES (?, 'stripe', ?, ?, 'processing', ?)
+     ON CONFLICT (provider, event_id) DO NOTHING`
+  )
+    .bind(randomId(), String(event.id), String(event.type), raw.slice(0, 20000))
+    .run();
+
+  // Stripe retries deliveries. A previously seen event is acknowledged without
+  // applying its side effects twice.
+  if (!inserted.meta?.changes) return ok({ received: true, duplicate: true });
+
+  try {
+    await handleStripeEvent(env, event);
+    await env.DB.prepare(
+      "UPDATE webhook_events SET status = 'processed' WHERE provider = 'stripe' AND event_id = ?"
+    )
+      .bind(String(event.id))
+      .run();
+  } catch (error) {
+    await env.DB.prepare(
+      "UPDATE webhook_events SET status = 'failed', error = ? WHERE provider = 'stripe' AND event_id = ?"
+    )
+      .bind(String(error?.message || error).slice(0, 500), String(event.id))
+      .run();
+    // Returning 500 makes Stripe retry later, which is what we want for
+    // transient database or supplier failures.
+    throw error;
+  }
+
+  return ok({ received: true });
+}
+
+async function handleStripeEvent(env, event) {
+  const object = event.data?.object || {};
+
+  if (event.type === 'checkout.session.expired') {
+    const orderId = object.metadata?.order_id || object.client_reference_id;
+    if (!orderId) return;
+    const order = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(orderId).first();
+    if (!order || order.payment_status === 'paid') return;
+    await releaseOrderReservation(env, order.id);
+    await env.DB.prepare(
+      `UPDATE orders SET status = 'cancelled', payment_status = 'failed',
+         fulfilment_status = 'cancelled', cancelled_at = ?, updated_at = ? WHERE id = ?`
+    )
+      .bind(nowIso(), nowIso(), order.id)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO order_events (id, order_id, event_type, message, actor)
+       VALUES (?, ?, 'payment_expired', ?, 'stripe')`
+    )
+      .bind(randomId(), order.id, 'The card payment page expired before payment was completed.')
+      .run();
+    return;
+  }
+
+  if (event.type !== 'checkout.session.completed' && event.type !== 'checkout.session.async_payment_succeeded') {
+    return;
+  }
+  if (object.payment_status && object.payment_status !== 'paid') return;
+
+  const orderId = object.metadata?.order_id || object.client_reference_id;
+  if (!orderId) throw new Error('Stripe session is missing its order reference.');
+
+  const order = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(orderId).first();
+  if (!order) throw new Error(`Stripe paid an order that does not exist: ${orderId}`);
+  if (order.payment_status === 'paid') return;
+
+  const reference = object.payment_intent || object.id;
+  await commitReservedStock(env, order.id);
+  await env.DB.prepare(
+    `UPDATE orders SET payment_status = 'paid', status = 'paid', paid_at = ?,
+       payment_provider = 'stripe', updated_at = ? WHERE id = ?`
+  )
+    .bind(nowIso(), nowIso(), order.id)
+    .run();
+  await env.DB.prepare(
+    `UPDATE payment_transactions SET status = 'paid', provider_reference = ?
+      WHERE order_id = ? AND provider = 'stripe' AND status = 'pending'`
+  )
+    .bind(reference, order.id)
+    .run();
+  await env.DB.prepare(
+    `INSERT INTO order_events (id, order_id, event_type, message, actor)
+     VALUES (?, ?, 'payment_confirmed', ?, 'stripe')`
+  )
+    .bind(randomId(), order.id, `Card payment confirmed (${reference}).`)
+    .run();
+
+  try {
+    await routeOrderToSuppliers(env, order.id);
+  } catch (error) {
+    console.error('[worker] supplier routing failed after payment:', error);
+    await env.DB.prepare(
+      `INSERT INTO order_events (id, order_id, event_type, message, actor)
+       VALUES (?, ?, 'supplier_routing_failed', ?, 'system')`
+    )
+      .bind(randomId(), order.id, String(error?.message || error).slice(0, 500))
+      .run();
+  }
+}
+
+async function retryPayment(request, env) {
+  assertSameOrigin(request, new URL(request.url));
+  const body = await readJson(request);
+  const orderNumber = cleanText(body.order_number, 40);
+  const token = cleanText(body.token, 300);
+  assert(orderNumber && token, 'The order link is incomplete.', 400, 'INVALID_ORDER_LINK');
+
+  const order = await env.DB.prepare('SELECT * FROM orders WHERE order_number = ?').bind(orderNumber).first();
+  if (!order) throw new ApiError('That order could not be found.', 404, 'ORDER_NOT_FOUND');
+  if (!timingSafeEqual(token, await orderToken(order, env))) {
+    throw new ApiError('That order link is not valid.', 403, 'FORBIDDEN');
+  }
+  if (order.payment_status === 'paid') return ok({ already_paid: true });
+  assert(
+    order.status === 'pending_payment' && order.payment_provider === 'stripe',
+    'This order is not awaiting a card payment.',
+    409,
+    'PAYMENT_NOT_RETRYABLE'
+  );
+  assert(stripeConfigured(env), 'Card payments are not configured.', 503, 'PAYMENT_PROVIDER_UNAVAILABLE');
+
+  const existing = await pendingStripeSession(env, order);
+  if (existing) return ok({ redirect_url: existing });
+
+  const { results } = await env.DB.prepare(
+    'SELECT name, variant_name, quantity, unit_price_minor FROM order_items WHERE order_id = ? ORDER BY created_at'
+  )
+    .bind(order.id)
+    .all();
+  assert(results.length, 'This order has no items.', 409, 'ORDER_EMPTY');
+
+  try {
+    const session = await createStripeSession(env, new URL(request.url), order, results);
+    return ok({ redirect_url: session.url });
+  } catch (error) {
+    await env.DB.prepare(
+      `INSERT INTO order_events (id, order_id, event_type, message, actor)
+       VALUES (?, ?, 'payment_retry_failed', ?, 'system')`
+    )
+      .bind(randomId(), order.id, String(error?.message || error).slice(0, 500))
+      .run();
+    throw error;
+  }
+}
+
+/**
+ * Release stock held by abandoned card checkouts. Stripe sessions expire after
+ * ~31 minutes, so anything older than 90 minutes is safe to cancel.
+ */
+async function expireStaleStripeOrders(env) {
+  const cutoff = new Date(Date.now() - 90 * 60 * 1000).toISOString();
+  const { results } = await env.DB.prepare(
+    `SELECT id FROM orders
+      WHERE payment_provider = 'stripe' AND payment_status = 'pending'
+        AND status = 'pending_payment' AND placed_at < ? LIMIT 50`
+  )
+    .bind(cutoff)
+    .all();
+
+  for (const row of results) {
+    await releaseOrderReservation(env, row.id);
+    await env.DB.prepare(
+      `UPDATE orders SET status = 'cancelled', payment_status = 'failed',
+         fulfilment_status = 'cancelled', cancelled_at = ?, updated_at = ? WHERE id = ?`
+    )
+      .bind(nowIso(), nowIso(), row.id)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO order_events (id, order_id, event_type, message, actor)
+       VALUES (?, ?, 'payment_expired', ?, 'system')`
+    )
+      .bind(randomId(), row.id, 'Checkout expired without payment; reserved stock was released.')
+      .run();
+  }
+  return results.length;
 }
 
 /* -------------------------------------------------------------------------
@@ -2386,14 +3345,18 @@ async function releaseReservations(env, items) {
 }
 
 async function createOrder(request, env) {
-  assertSameOrigin(request, new URL(request.url));
+  const requestUrl = new URL(request.url);
+  assertSameOrigin(request, requestUrl);
   const settings = await loadSettings(env);
-  const instructions = manualPaymentDetails(settings);
-  if (!instructions) {
+  const provider = paymentProviderFor(settings, env);
+  const instructions = provider === 'manual' ? manualPaymentDetails(settings) : null;
+  if (!provider) {
     throw new ApiError(
-      'Online payment is not available yet. Please contact us to place an order, or add bank-transfer details in the admin settings.',
+      settings['payments.stripe_enabled']
+        ? 'Card payments are being configured. Please try again shortly or contact us.'
+        : 'Online payment is not available yet. Please contact us to place an order, or enable a payment method in the admin settings.',
       503,
-      'PAYMENTS_NOT_CONFIGURED'
+      settings['payments.stripe_enabled'] ? 'PAYMENT_PROVIDER_UNAVAILABLE' : 'PAYMENTS_NOT_CONFIGURED'
     );
   }
 
@@ -2411,12 +3374,13 @@ async function createOrder(request, env) {
 
   const replay = await existingForKey();
   if (replay) {
+    const redirectUrl = replay.payment_provider === 'stripe' ? await pendingStripeSession(env, replay) : null;
     return ok({
       order_number: replay.order_number,
       access_token: await orderToken(replay, env),
       total_minor: replay.total_minor,
       currency: replay.currency,
-      payment: { provider: replay.payment_provider }
+      payment: { provider: replay.payment_provider, redirect_url: redirectUrl }
     });
   }
 
@@ -2464,7 +3428,7 @@ async function createOrder(request, env) {
             subtotal_minor, shipping_minor, discount_minor, total_minor, currency,
             payment_status, fulfilment_status, status, payment_provider, placed_at, idempotency_key)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'pending', 'unfulfilled',
-                 'pending_payment', 'manual', ?, ?)`
+                 'pending_payment', ?, ?, ?)`
       ).bind(
         orderId,
         orderNumber,
@@ -2482,6 +3446,7 @@ async function createOrder(request, env) {
         cart.shipping,
         cart.total,
         cart.currency,
+        provider,
         placedAt,
         idempotencyKey
       ),
@@ -2517,12 +3482,14 @@ async function createOrder(request, env) {
     // rather than surfacing a constraint error to the customer.
     const replayAfterRace = await existingForKey();
     if (replayAfterRace) {
+      const redirectUrl =
+        replayAfterRace.payment_provider === 'stripe' ? await pendingStripeSession(env, replayAfterRace) : null;
       return ok({
         order_number: replayAfterRace.order_number,
         access_token: await orderToken(replayAfterRace, env),
         total_minor: replayAfterRace.total_minor,
         currency: replayAfterRace.currency,
-        payment: { provider: replayAfterRace.payment_provider }
+        payment: { provider: replayAfterRace.payment_provider, redirect_url: redirectUrl }
       });
     }
     throw error;
@@ -2538,10 +3505,54 @@ async function createOrder(request, env) {
     }
   }
 
+  const order = {
+    id: orderId,
+    order_number: orderNumber,
+    email: customer.email,
+    currency: cart.currency,
+    total_minor: cart.total,
+    shipping_minor: cart.shipping
+  };
+
+  if (provider === 'stripe') {
+    try {
+      const session = await createStripeSession(env, requestUrl, order, cart.items);
+      return ok(
+        {
+          order_number: orderNumber,
+          access_token: await orderToken(order, env),
+          total_minor: cart.total,
+          currency: cart.currency,
+          payment: { provider: 'stripe', redirect_url: session.url }
+        },
+        201
+      );
+    } catch (error) {
+      // The order and its stock reservation exist, so the customer can retry
+      // from the private confirmation link instead of losing the basket.
+      await env.DB.prepare(
+        `INSERT INTO order_events (id, order_id, event_type, message, actor)
+         VALUES (?, ?, 'payment_init_failed', ?, 'system')`
+      )
+        .bind(randomId(), orderId, String(error?.message || error).slice(0, 500))
+        .run();
+      return ok(
+        {
+          order_number: orderNumber,
+          access_token: await orderToken(order, env),
+          total_minor: cart.total,
+          currency: cart.currency,
+          payment: { provider: 'stripe', redirect_url: null }
+        },
+        201
+      );
+    }
+  }
+
   return ok(
     {
       order_number: orderNumber,
-      access_token: await orderToken({ id: orderId }, env),
+      access_token: await orderToken(order, env),
       total_minor: cart.total,
       currency: cart.currency,
       payment: { provider: 'manual', instructions }
@@ -2731,7 +3742,17 @@ async function handleMedia(request, env, url) {
 
 export default {
   async scheduled(controller, env, ctx) {
-    ctx.waitUntil(runScheduledSupplierSync(env));
+    ctx.waitUntil(
+      (async () => {
+        try {
+          const expired = await expireStaleStripeOrders(env);
+          if (expired) console.log('[worker] expired stale card checkouts:', expired);
+        } catch (error) {
+          console.error('[worker] stale checkout cleanup failed:', error?.message || error);
+        }
+        await runScheduledSupplierSync(env);
+      })()
+    );
   },
 
   async fetch(request, env) {

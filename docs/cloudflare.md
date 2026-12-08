@@ -55,7 +55,14 @@ Run these **in order**, once per database:
 npx wrangler d1 execute huswall-london-db --remote --file=migrations/0001_d1_schema.sql
 npx wrangler d1 execute huswall-london-db --remote --file=migrations/0002_d1_seed.sql
 npx wrangler d1 execute huswall-london-db --remote --file=migrations/0003_orders_idempotency.sql
+npx wrangler d1 execute huswall-london-db --remote --file=migrations/0004_supplier_automation.sql
+npx wrangler d1 execute huswall-london-db --remote --file=migrations/0005_default_rrp_pricing.sql
 ```
+
+`0004` adds supplier pricing and order-submission fields, supplier order
+items, the Stripe webhook event log and the Stripe settings keys. `0005` switches
+any supplier still on the old 25% default to the supplier RRP rule so an existing
+catalogue is not silently repriced.
 
 `0002` is idempotent: it seeds the launch catalogue and derives product and
 variant availability from inventory. Re-running it will not duplicate rows or
@@ -91,6 +98,21 @@ Optional supplier secrets (leave unset to keep supplier actions disabled):
 npx wrangler secret put AW_DROPSHIP_API_TOKEN
 npx wrangler secret put AW_DROPSHIP_BASE_URL
 ```
+
+Optional Stripe secrets (card payments stay off until both are set **and**
+card payments are enabled in Admin → Settings):
+
+```bash
+npx wrangler secret put STRIPE_SECRET_KEY
+npx wrangler secret put STRIPE_WEBHOOK_SECRET
+```
+
+- `STRIPE_SECRET_KEY` is the `sk_live_…` or `sk_test_…` secret key. It is used
+  only by the Worker, never sent to the browser.
+- `STRIPE_WEBHOOK_SECRET` is the `whsec_…` signing secret for the endpoint
+  `https://YOUR_DOMAIN/api/stripe/webhook`. Payment is only marked paid after a
+  correctly signed webhook — never from the browser return URL.
+- `STRIPE_API_BASE` is optional and only for local Stripe mocks.
 
 `ADMIN_EMAIL` is also present as a non-secret `vars` entry in `wrangler.jsonc`
 so the public health check can report whether bootstrap is configured.
@@ -136,6 +158,25 @@ curl https://YOUR_DOMAIN/api/store/config
 ```
 
 `payment_provider` becomes `"manual"` only when real account details exist.
+
+### 6.1 Enable Stripe card payments
+
+Hosted Stripe Checkout is built in. Card checkout stays disabled until **all**
+of these are true:
+
+1. `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` are set as Worker secrets.
+2. Card payments are enabled in **Settings → Payments**.
+3. A Stripe webhook endpoint exists for
+   `https://YOUR_DOMAIN/api/stripe/webhook`, subscribed to
+   `checkout.session.completed`, `checkout.session.async_payment_succeeded` and
+   `checkout.session.expired`.
+
+The publishable key can be stored in Settings for reference, but hosted Checkout
+does not need it in the browser. An order is marked paid only when the signed
+webhook arrives; returning from Stripe without a webhook does not mark it paid.
+Unpaid card orders are cancelled and their reserved stock released after 90
+minutes. Test end-to-end with `sk_test_…` keys and Stripe's test card before
+switching to live keys.
 
 ---
 
@@ -235,16 +276,51 @@ Automation requires **both**:
 If either is missing the scheduled run exits without touching data. Runs appear
 in the sync history like manual runs.
 
-### 8.4 Orders
+### 8.4 Pricing rules
 
-Order submission remains **manual**. AW does not publicly document the
-order-creation request body, so the store never guesses it. After a customer's
-payment is verified in **Admin → Orders**, place the order in the AW dashboard
-and record the supplier reference on the order. Paid orders only; unpaid orders
-are never sent anywhere.
+Each supplier has a pricing rule applied **only when the sync writes a price**.
+The storefront never calls the supplier at request time.
 
-If your supplier is not AW Dropship, the connector needs their API documentation
-(feed endpoint, auth scheme, SKU and stock fields) before it can be implemented.
+| Rule | Meaning |
+| --- | --- |
+| `rrp` | Use the supplier's published RRP; fall back to their cost. Default, and the safest choice for an existing catalogue. |
+| `markup_percent` | Cost plus a percentage. `2500` means +25%. |
+| `margin_percent` | Price so that the percentage of the sale price is margin. `4000` means a 40% margin. |
+| `fixed_markup` | Cost plus a fixed number of pence. |
+
+`min_margin_minor` is a profit floor applied after the rule, and
+`round_to_minor` rounds the result up (for example `100` rounds to whole pounds).
+The sync only reprices a product while its current price still equals the price
+the previous sync wrote, so a manual price edit in Admin → Products is never
+overwritten. The supplier RRP is also stored as the compare-at price when it is
+higher than the selling price.
+
+### 8.5 Supplier order routing
+
+Paid orders are split by supplier into `supplier_orders`, with one row per
+order and supplier. Routing is automatic after payment when the supplier is
+active, `auto_submit_orders` is on and the connector advertises an order API;
+otherwise the row waits in the supplier queue in **Admin → Orders** and
+**Admin → Supplier**.
+
+- **AW Dropship** has no public order-creation API, so its rows are always queued
+  for manual placement in the AW dashboard. Use **Record** to save the supplier
+  reference, carrier and tracking number against the store order.
+- **Custom API** posts a JSON order to the supplier base URL plus `order_path`,
+  authenticated with the Worker secret named in `credentials_ref`. Use this only
+  with a supplier that has given you a real order endpoint and schema.
+- **Manual** never contacts anyone; the queue is the workflow.
+
+Unpaid orders are never routed. A failed submission is recorded with its error
+and can be retried from the queue.
+
+### 8.6 Money flow
+
+The normal dropship model is: the customer pays the store through Stripe, the
+store pays the supplier on their terms, and the supplier ships to the customer.
+The store does not take a simultaneous cut of the customer's payment. True split
+payments require Stripe Connect and supplier onboarding, which is a separate
+integration.
 
 ---
 

@@ -24,9 +24,9 @@ in the UI hardcodes a product.
 | Image uploads | Working | Admin uploads are stored in R2 and served from `/media/*` with immutable caching. |
 | Orders and stock | Working | Server-side pricing, atomic stock reservation, idempotent checkout, reservation release on cancellation. |
 | Manual bank transfer | Working when configured | Real account details entered in Admin → Settings. An administrator verifies the transfer and marks the order paid. |
-| Card payments (Stripe) | Not enabled | No processor credentials are configured. The store does not pretend to accept cards. |
+| Card payments (Stripe) | Gated | Hosted Checkout and signed webhook are implemented. Stays off until Stripe secrets are set and card payments are enabled in Settings. |
 | Customer accounts | Not enabled | Guest checkout and private order links work. Account pages show an honest "accounts open shortly" notice. |
-| AW Dropship | Gated | Supplier actions refuse to run until real API credentials are configured. No order is silently submitted. |
+| Supplier engine | Working when configured | Catalogue/stock sync, per-supplier pricing rules and paid-order routing. AW orders queue for manual placement; a custom API connector can submit automatically. |
 | Transactional email | Not configured | No email provider is connected, so confirmations are shown on screen. |
 
 ---
@@ -145,8 +145,8 @@ Vercel/Supabase code kept for reference and unit tests. They are not deployed.
 | `npm run lint` | Minimal syntax check used as a placeholder |
 
 `npm run build` and `npm test` must both pass before deployment. The suite
-contains 24 tests covering money handling, validation, Stripe signature
-verification, AW feed mapping and shipping/settings rules.
+contains 43 tests covering money handling, validation, pricing rules, Stripe
+signature verification, AW feed mapping and shipping/settings rules.
 
 ---
 
@@ -183,13 +183,13 @@ verification, AW feed mapping and shipping/settings rules.
 - Inventory: per-variant stock, low-stock filter and manual adjustments with an
   audit trail.
 - Messages: contact enquiries with read/replied/archived states.
-- Supplier: AW Dropship catalogue import and stock sync. Matches products by
-  SKU, can create unmatched SKUs as drafts, copies the supplier photo into R2 for
-  products without an image, records every run, and refreshes stock twice a day
-  when the account is active. Orders are still submitted manually after payment
-  is verified.
-- Settings: store identity, delivery, payments, legal details and password
-  change.
+- Supplier: universal supplier engine. Connectors are AW Dropship (catalogue and
+  stock), a custom JSON order API, and manual. Per-supplier markup, margin or RRP
+  pricing; SKU matching; draft creation; R2 image import; twice-daily stock
+  refresh; and a paid-order queue that submits automatically only when the
+  connector advertises an order API and auto-submit is on.
+- Settings: store identity, delivery, payments (bank transfer and Stripe),
+  legal details and password change.
 
 ---
 
@@ -204,6 +204,9 @@ Worker secrets (set with `npx wrangler secret put`):
 - `ADMIN_EMAIL`, `ADMIN_PASSWORD` — one-time bootstrap for the first admin.
 - `AW_DROPSHIP_API_TOKEN` — optional; supplier actions stay disabled without it.
 - `AW_DROPSHIP_BASE_URL` — optional supplier base URL.
+- `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` — optional; card payments stay
+  disabled until both are set and enabled in Settings. The webhook endpoint is
+  `/api/stripe/webhook`.
 
 Public build variables (safe in the browser):
 
@@ -218,14 +221,18 @@ R2 binding: `MEDIA` → `huswall-media`.
 
 ## Known limitations
 
-- Card payments are not enabled. Manual bank transfer must be configured in
-  Settings before checkout accepts orders.
+- Card payments are implemented but not enabled. Set Stripe secrets, add the
+  webhook endpoint and enable card payments in Settings; test with Stripe test
+  keys before going live.
 - Customer accounts are not enabled yet; guest checkout and private order links
   are the supported flow.
 - Transactional email is not connected, so order confirmation is on screen.
 - AW Dropship catalogue and stock sync works once the API token is configured.
-  Order submission is deliberately manual until the supplier's request schema is
-  verified with real credentials.
+  AW has no public order API, so its paid orders are queued for manual placement.
+  Automatic submission needs a supplier with a real order endpoint.
+- Split payments where the supplier is paid directly from the customer's card
+  require Stripe Connect and supplier onboarding; the current model is customer
+  pays store, store pays supplier.
 - The launch catalogue uses generated SVG artwork. Replace it with licensed
   product photography before launch.
 - Shipping defaults to free with no invented delivery estimate. Configure real

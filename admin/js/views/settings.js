@@ -37,8 +37,10 @@ const GROUPS = [
   {
     title: 'Payments',
     description:
-      'Bank-transfer checkout is only offered when real account details are entered below. Leave it disabled to take enquiries only.',
+      'Card payments use Stripe Checkout and are the recommended option. Bank transfer is only offered when real account details are entered below. The Stripe secret key is a Worker secret, never a database setting.',
     keys: [
+      'payments.stripe_enabled',
+      'payments.stripe_publishable_key',
       'payments.manual_enabled',
       'payments.bank_name',
       'payments.account_name',
@@ -71,6 +73,8 @@ const LABELS = {
   'legal.company_number': 'Company number',
   'legal.vat_number': 'VAT number',
   'payments.manual_enabled': 'Bank-transfer checkout',
+  'payments.stripe_enabled': 'Card payments (Stripe)',
+  'payments.stripe_publishable_key': 'Stripe publishable key',
   'payments.bank_name': 'Bank name',
   'payments.account_name': 'Account name',
   'payments.sort_code': 'Sort code',
@@ -88,6 +92,8 @@ const HINTS = {
   'shipping.returns_window_days': 'Does not override your legal obligations.',
   'store.social.instagram': 'Full URL including https://.',
   'payments.manual_enabled': 'Only enable after the account details below are correct.',
+  'payments.stripe_enabled': 'Takes priority over bank transfer. Requires STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET Worker secrets.',
+  'payments.stripe_publishable_key': 'Optional, for future on-site card fields. Hosted Checkout does not need it.',
   'payments.bank_name': 'Shown to the customer on their order confirmation.',
   'payments.sort_code': 'UK sort code, e.g. 00-00-00.',
   'payments.account_number': 'The account that will receive customer payments.',
@@ -213,6 +219,10 @@ export async function renderSettings(view) {
         )}
         ${notice(
           'Card-processor keys, email credentials and supplier tokens are Worker secrets, not database settings. They are never shown in this dashboard. Bank-transfer details are stored here and revealed only to customers who place an order.',
+          ''
+        )}
+        ${notice(
+          'Stripe webhook endpoint: /api/stripe/webhook. Add it in the Stripe dashboard, then store its signing secret as STRIPE_WEBHOOK_SECRET. Card payments are only confirmed by that signed webhook.',
           ''
         )}
       </div>
