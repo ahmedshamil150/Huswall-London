@@ -218,21 +218,15 @@ function wireLayout(signedIn) {
     document.querySelectorAll('[data-cart-count]').forEach((node) => {
       node.textContent = count > 99 ? '99+' : String(count);
       node.hidden = count === 0;
+      const link = node.closest('a');
+      if (link) {
+        link.setAttribute(
+          'aria-label',
+          count ? `Shopping bag, ${count} item${count === 1 ? '' : 's'}` : 'Shopping bag'
+        );
+      }
     });
   });
-
-  const observer = new IntersectionObserver(
-    (entries) => {
-      entries.forEach((entry) => {
-        if (entry.isIntersecting) {
-          entry.target.classList.add('is-visible');
-          observer.unobserve(entry.target);
-        }
-      });
-    },
-    { threshold: 0.08 }
-  );
-  document.querySelectorAll('.reveal').forEach((node) => observer.observe(node));
 
   initReveal();
 }

@@ -3,7 +3,7 @@ import { getProducts, getCategories } from '/shared/js/catalog.js';
 import { renderProductGrid } from '/shared/js/components/product-card.js';
 import { getSettings } from '/shared/js/settings.js';
 import { setMeta, organisationJsonLd } from '/shared/js/seo.js';
-import { qs, escapeHtml } from '/shared/js/dom.js';
+import { qs, escapeHtml, initReveal } from '/shared/js/dom.js';
 
 // The three editorial corners of the house. Used as a graceful fallback when the
 // catalogue is not connected yet, so the homepage never shows empty tiles.
@@ -66,6 +66,10 @@ async function renderCategoryTiles() {
         </a>`
     )
     .join('');
+
+  // The tiles are injected after initLayout(), so they need their own reveal
+  // observer. Without this they stay at opacity:0 and the section looks empty.
+  initReveal();
 }
 
 function renderWaitingState(container) {

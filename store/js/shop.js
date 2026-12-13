@@ -1,5 +1,5 @@
 import { initLayout } from '/shared/js/layout.js';
-import { getCategories, getCategoryCounts, getProducts } from '/shared/js/catalog.js';
+import { getCategories, getCategoryCounts, getCatalogueTotal, getProducts } from '/shared/js/catalog.js';
 import { renderProductGrid } from '/shared/js/components/product-card.js';
 import { setMeta, breadcrumbJsonLd } from '/shared/js/seo.js';
 import { qs, qsa, escapeHtml } from '/shared/js/dom.js';
@@ -27,6 +27,7 @@ const state = {
 
 let categories = [];
 let counts = {};
+let catalogueTotal = 0;
 
 function readParams() {
   const params = new URLSearchParams(window.location.search);
@@ -67,7 +68,7 @@ function writeParams(replace = false) {
 
 function renderCategories() {
   const list = qs('#category-list');
-  const allCount = Object.values(counts).reduce((sum, n) => sum + n, 0);
+  const allCount = catalogueTotal || Object.values(counts).reduce((sum, n) => sum + n, 0);
   const items = [
     `<li><a href="/shop" data-category="" ${!state.category ? 'aria-current="true"' : ''}>
        <span>All products</span><span class="count">${allCount || ''}</span></a></li>`,
@@ -264,7 +265,11 @@ async function init() {
   qs('#sort').value = state.sort;
 
   try {
-    [categories, counts] = await Promise.all([getCategories(), getCategoryCounts()]);
+    [categories, counts, catalogueTotal] = await Promise.all([
+      getCategories(),
+      getCategoryCounts(),
+      getCatalogueTotal()
+    ]);
   } catch (error) {
     console.warn('[shop] categories:', error.message);
   }

@@ -10,14 +10,14 @@
   --surface: #ffffff;
   --ink: #141a17;
   --ink-soft: #37423d;
-  --muted: #66736d;
+  --muted: #5f6b65;
   --line: #e3dfd4;
   --line-strong: #cfc9ba;
   --forest: #0c3b2b;
   --forest-600: #14503b;
   --forest-100: #e6ede8;
   --sand: #efe9dd;
-  --gold: #9a7b4f;
+  --gold: #85683f;
   --danger: #9e3b31;
   --danger-bg: #f8ebe8;
   --success: #24604a;
@@ -606,6 +606,11 @@ h3 { font-size: var(--step-1); line-height: 1.25; }
 .quick-add:hover { background: var(--forest); color: #fff; }
 .quick-add:disabled { opacity: 0.6; cursor: not-allowed; }
 
+/* Touch devices have no hover, so the quick-add control must stay visible. */
+@media (hover: none) {
+  .quick-add { opacity: 1; transform: none; }
+}
+
 /* Product tile (editorial categories / collections) */
 .tile {
   position: relative;
@@ -761,7 +766,7 @@ h3 { font-size: var(--step-1); line-height: 1.25; }
 }
 .filters { position: sticky; top: calc(var(--header-h) + 1.5rem); }
 .filter-group + .filter-group { margin-top: 2rem; padding-top: 2rem; border-top: 1px solid var(--line); }
-.filter-group h3 { font-family: var(--font-body); font-size: 0.72rem; letter-spacing: 0.14em; text-transform: uppercase; margin-bottom: 0.9rem; color: var(--muted); font-weight: 500; }
+.filter-group h2 { font-family: var(--font-body); font-size: 0.72rem; letter-spacing: 0.14em; text-transform: uppercase; margin-bottom: 0.9rem; color: var(--muted); font-weight: 500; }
 .filter-list li + li { margin-top: 0.15rem; }
 .filter-list a, .filter-list button {
   display: flex;

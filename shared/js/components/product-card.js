@@ -85,6 +85,17 @@ export function createProductCard(product, { quickAdd = true, eager = false } = 
     toast(`${product.name} added to your bag.`, 'success');
   });
 
+  // Supplier photos live in R2, but a deleted or unreachable object should not
+  // leave a broken image on the storefront.
+  const image = article.querySelector('.product-card__media img');
+  image?.addEventListener(
+    'error',
+    () => {
+      image.src = '/assets/products/placeholder.svg';
+    },
+    { once: true }
+  );
+
   return article;
 }
 

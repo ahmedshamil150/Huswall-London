@@ -76,6 +76,17 @@ export async function getCategoryCounts() {
   }
 }
 
+/** Total number of active products, independent of category assignments. */
+export async function getCatalogueTotal() {
+  try {
+    const data = await apiGet('/api/catalog/products', { pageSize: 1 });
+    return Number(data.total) || 0;
+  } catch (error) {
+    console.warn('[catalog] catalogue total unavailable:', error.message);
+    return 0;
+  }
+}
+
 export async function getProducts({
   categorySlug = null,
   search = '',
